@@ -25,9 +25,9 @@ extension Event {
         var facts: [String] = ["- Project: \(projectName)", "- Level: \(level.rawValue)"]
         if !source.isEmpty { facts.append("- Source: \(source)") }
         if !type.isEmpty { facts.append("- Type: \(type)") }
-        facts.append("- Occurred: \(Self.iso.string(from: occurredAt))")
+        facts.append("- Occurred: \(ISO8601.formatPlain(occurredAt))")
         if let g = group, g.count > 1 {
-            facts.append("- Occurrences: \(g.count) (first \(Self.iso.string(from: g.firstSeen)), last \(Self.iso.string(from: g.lastSeen)))")
+            facts.append("- Occurrences: \(g.count) (first \(ISO8601.formatPlain(g.firstSeen)), last \(ISO8601.formatPlain(g.lastSeen)))")
         }
         if !fingerprint.isEmpty { facts.append("- Fingerprint: \(fingerprint)") }
         if let ext = externalID, !ext.isEmpty { facts.append("- External id: \(ext)") }
@@ -101,12 +101,6 @@ extension Event {
         }
         return out.joined(separator: "\n") + "\n"
     }
-
-    nonisolated(unsafe) private static let iso: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
 }
 
 extension JSONValue {

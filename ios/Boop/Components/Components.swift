@@ -15,7 +15,7 @@ struct Card<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(padding)
-        .background(DS.Colors.bg, in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+        .background(DS.Colors.surface, in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous).stroke(DS.Colors.borderHairline, lineWidth: 1))
     }
 }
@@ -24,15 +24,16 @@ struct Card<Content: View>: View {
 struct LevelBadge: View {
     let level: Level
     var showLabel = true
+    @Environment(\.levelPalette) private var palette
 
     var body: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(level.strong)
+                .fill(palette.strong(level))
                 .frame(width: 8, height: 8)
-                .modifier(CriticalPulse(active: level == .critical))
+                .modifier(CriticalPulse(active: level == .critical, color: palette.strong(.critical)))
             if showLabel {
-                Text(level.label).font(DS.Text.small).foregroundStyle(level.strong)
+                Text(level.label).font(DS.Text.small).foregroundStyle(palette.strong(level))
             }
         }
     }
@@ -41,6 +42,7 @@ struct LevelBadge: View {
 /// A slow, subtle pulse on critical dots only.
 private struct CriticalPulse: ViewModifier {
     let active: Bool
+    var color: Color = DS.Colors.levelCriticalStrong
     @State private var on = false
 
     func body(content: Content) -> some View {
@@ -48,7 +50,7 @@ private struct CriticalPulse: ViewModifier {
             .overlay {
                 if active {
                     Circle()
-                        .stroke(DS.Colors.levelCriticalStrong.opacity(on ? 0 : 0.6), lineWidth: 2)
+                        .stroke(color.opacity(on ? 0 : 0.6), lineWidth: 2)
                         .scaleEffect(on ? 2.4 : 1)
                         .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false), value: on)
                         .onAppear { on = true }
@@ -185,7 +187,7 @@ struct Notice: View {
         case .info: DS.Colors.accentHover
         case .warn: DS.Colors.degradedStrong
         case .bad: DS.Colors.outageStrong
-        case .good: Color(hex: 0x2F8F6E)
+        case .good: DS.Colors.okText
         }
     }
 
@@ -255,13 +257,13 @@ struct BoopTextField: View {
             .focused($focused)
             .padding(.horizontal, 12)
             .frame(height: 40)
-            .background(DS.Colors.bg, in: RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
+            .background(DS.Colors.surface, in: RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous).stroke(focused ? DS.Colors.accentLine : DS.Colors.borderControl, lineWidth: 1))
             .animation(DS.Motion.gentle, value: focused)
     }
 }
 
-/// Small wordmark lockup: periwinkle mark + "Boop".
+/// Small wordmark lockup: periwinkle mark + "BoopBoop".
 struct Wordmark: View {
     var body: some View {
         HStack(spacing: 8) {
@@ -270,7 +272,7 @@ struct Wordmark: View {
                 Circle().fill(DS.Colors.bg).frame(width: 8, height: 8)
             }
             .frame(width: 20, height: 20)
-            Text("Boop").font(DS.Text.wordmark).tracking(0.4).foregroundStyle(DS.Colors.ink)
+            Text("BoopBoop").font(DS.Text.wordmark).tracking(0.4).foregroundStyle(DS.Colors.ink)
         }
     }
 }

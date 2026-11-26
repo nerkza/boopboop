@@ -48,10 +48,16 @@ func Open(path string) (*sql.DB, error) {
 
 // Migrate applies every embedded migration not yet recorded in schema_migrations.
 func Migrate(ctx context.Context, db *sql.DB) error {
+	return MigrateFS(ctx, db, migrations.FS)
+}
+
+// MigrateFS applies every *.sql file in fsys (lexical order) not yet recorded
+// in schema_migrations. Tests use it to build a database at an older schema.
+func MigrateFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return err
 	}
-	names, err := fs.Glob(migrations.FS, "*.sql")
+	names, err := fs.Glob(fsys, "*.sql")
 	if err != nil {
 		return err
 	}
@@ -64,7 +70,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		if n > 0 {
 			continue
 		}
-		body, err := migrations.FS.ReadFile(name)
+		body, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return err
 		}

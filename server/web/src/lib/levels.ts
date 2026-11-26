@@ -1,4 +1,4 @@
-import type { Level } from './api'
+import type { Level, PushSound, InterruptionLevel } from './api'
 
 export const LEVEL_LABEL: Record<Level, string> = {
   info: 'Info',
@@ -12,4 +12,20 @@ export const LEVEL_LABEL: Record<Level, string> = {
 export function levelColors(level: string): { fill: string; strong: string } {
   const l = (['info', 'success', 'warning', 'error', 'critical'] as const).includes(level as Level) ? level : 'info'
   return { fill: `var(--boop-${l})`, strong: `var(--boop-${l}-strong)` }
+}
+
+export const SOUND_LABEL: Record<PushSound, string> = {
+  default: 'Default',
+  none: 'Silent (none)',
+  bell: 'Bell',
+  chime: 'Chime',
+  ping: 'Ping',
+  urgent: 'Urgent',
+}
+
+export const INTERRUPTION_LABEL: Record<InterruptionLevel, string> = {
+  auto: 'Auto',
+  passive: 'Passive',
+  active: 'Active',
+  'time-sensitive': 'Time-sensitive',
 }

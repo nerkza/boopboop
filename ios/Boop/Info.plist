@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Boop</string>
+	<string>BoopBoop</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -35,10 +35,8 @@
 	<array>
 		<string>remote-notification</string>
 	</array>
-	<key>UIUserInterfaceStyle</key>
-	<string>Light</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Boop uses the camera to scan the pairing code shown by your Boop server.</string>
+	<string>BoopBoop uses the camera to scan the pairing code shown by your BoopBoop server.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>Figtree-Regular.ttf</string>

@@ -1,9 +1,12 @@
 <script lang="ts">
   let { checked = $bindable(false), disabled = false, onchange, label }: { checked?: boolean; disabled?: boolean; onchange?: (v: boolean) => void; label?: string } = $props()
+  // With onchange the parent owns the state: ask it to change, and show only
+  // what it passes back, so a failed save does not leave the switch flipped.
+  // Without onchange the switch is a plain bound toggle.
   function toggle() {
     if (disabled) return
-    checked = !checked
-    onchange?.(checked)
+    if (onchange) onchange(!checked)
+    else checked = !checked
   }
 </script>
 

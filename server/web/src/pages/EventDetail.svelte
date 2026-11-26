@@ -10,16 +10,23 @@
   import Empty from '../lib/ui/Empty.svelte'
   import StatusDot from '../lib/ui/StatusDot.svelte'
   import ProjectIcon from '../lib/ui/ProjectIcon.svelte'
-  import { panel, pop } from '../lib/motion'
+  import { panel } from '../lib/motion'
   import Button from '../lib/ui/Button.svelte'
   import Skeleton from '../lib/ui/Skeleton.svelte'
+  import TagPill from '../lib/ui/TagPill.svelte'
+  import ReasonPill from '../lib/ui/ReasonPill.svelte'
+  import MuteDialog from '../lib/ui/MuteDialog.svelte'
+  import { live } from '../lib/live.svelte'
+  import { router } from '../lib/router.svelte'
+  import { suppressedReason, SUPPRESSED_HINT, FIELD_LABEL, expiryLabel, expiryTitle } from '../lib/mute'
+  import { mergeUpdated } from '../lib/inbox'
 
   let { id }: { id: string } = $props()
   let event = $state<Event | null>(null)
   let deliveries = $state<Delivery[]>([])
   let error = $state('')
   let showRaw = $state(false)
-  let silenceOpen = $state(false)
+  let muteOpen = $state(false)
   let silenceDone = $state<string | null>(null)
   let silenceBusy = $state(false)
   let rule = $state<Silence | null>(null)
@@ -58,18 +65,14 @@
     }
   }
 
-  async function silence(field: 'fingerprint' | 'title' | 'source', scoped: boolean) {
+  async function setRead(read: boolean) {
     if (!event) return
-    silenceBusy = true
     try {
-      const value = field === 'fingerprint' ? event.fingerprint : field === 'title' ? event.title : event.source
-      const s = await api.createSilence({ field, value, project_id: scoped ? event.project_id : undefined, note: `From event ${event.id}` })
-      silenceDone = `Silenced ${field} "${s.value}"${scoped ? ` in ${event.project_name}` : ' in every project'}. Future matches are stored but not pushed.`
-      silenceOpen = false
+      const r = read ? await api.markRead(event.id) : await api.markUnread(event.id)
+      event = r.event
+      live.setUnread(r.unread_count)
     } catch (e: any) {
       error = e.message
-    } finally {
-      silenceBusy = false
     }
   }
 
@@ -81,10 +84,25 @@
       .then((e) => {
         event = e
         loadRule(e)
+        // Opening an event marks it read.
+        if (!e.read) setRead(true)
       })
       .catch((e) => (error = e.message))
     api.eventDeliveries(id).then((r) => (deliveries = r.deliveries)).catch(() => {})
   })
+
+  // Keep read / silenced state in step with other tabs and the phone.
+  $effect(() =>
+    live.on((type, data) => {
+      if (type === 'event.updated' && data?.event && event && data.event.id === event.id) event = mergeUpdated([event], data.event)[0]
+    }),
+  )
+
+  function filterByTag(tag: string) {
+    router.navigate('/?tag=' + encodeURIComponent(tag))
+  }
+  const reason = $derived(event ? suppressedReason(event) : null)
+  const eventTags = $derived(Object.entries(event?.tags ?? {}).sort(([a], [b]) => a.localeCompare(b)))
 
   // Recognised sections rendered specially; everything else falls back to the JSON tree.
   const KNOWN = ['exception', 'stacktrace', 'tags', 'context', 'breadcrumbs']
@@ -106,22 +124,12 @@
   <div class="crumb-row">
     <div class="crumb"><a href="/" onclick={link}>Inbox</a><span class="faint">/</span><span class="muted mono">{id}</span></div>
     {#if event}
-      <Button variant="secondary" size="sm" onclick={() => (silenceOpen = !silenceOpen)} disabled={silenceBusy}>{silenceOpen ? 'Cancel' : 'Silence events like this'}</Button>
+      <div class="row tools">
+        <Button variant="ghost" size="sm" onclick={() => setRead(!event!.read)}>{event.read ? 'Mark unread' : 'Mark read'}</Button>
+        <Button variant="secondary" size="sm" onclick={() => (muteOpen = true)} disabled={silenceBusy}>Mute…</Button>
+      </div>
     {/if}
   </div>
-  {#if event && silenceOpen}
-    <div class="silence-menu" in:pop>
-      <span class="caption muted">Stop pushes for future events matching:</span>
-      {#if event.fingerprint}
-        <button type="button" onclick={() => silence('fingerprint', true)}>fingerprint <span class="mono">{event.fingerprint}</span> <span class="muted">· {event.project_name}</span></button>
-      {/if}
-      <button type="button" onclick={() => silence('title', true)}>title “{event.title}” <span class="muted">· {event.project_name}</span></button>
-      <button type="button" onclick={() => silence('title', false)}>title “{event.title}” <span class="muted">· every project</span></button>
-      {#if event.source}
-        <button type="button" onclick={() => silence('source', true)}>source <span class="mono">{event.source}</span> <span class="muted">· {event.project_name}</span></button>
-      {/if}
-    </div>
-  {/if}
 
   {#if error}
     <Notice tone="bad">{error}</Notice>
@@ -144,9 +152,9 @@
         <p class="secondary lead">This event matched a silence rule and was not pushed to any phone.</p>
         {#if rule}
           <div class="rule">
-            <span class="pill">{rule.field}</span>
-            <span class="mono">{rule.value}</span>
-            <span class="muted caption">· {rule.project_name || 'every project'}{rule.note ? ` · ${rule.note}` : ''}</span>
+            <span class="pill">{FIELD_LABEL[rule.field] ?? rule.field}{rule.match_mode === 'contains' ? ' contains' : ''}</span>
+            {#if rule.field !== 'all'}<span class="mono">{rule.value}</span>{/if}
+            <span class="muted caption">· {rule.project_name || 'every project'}{rule.note ? ` · ${rule.note}` : ''} · <span title={expiryTitle(rule.expires_at)}>{expiryLabel(rule.expires_at).toLowerCase()}</span></span>
           </div>
         {:else}
           <p class="muted caption">The rule that silenced it has since been removed.</p>
@@ -158,6 +166,9 @@
         </div>
       </Card>
     {/if}
+    {#if reason && reason !== 'silence'}
+      <Notice tone="info">{SUPPRESSED_HINT[reason]}</Notice>
+    {/if}
     {#if silenceDone}
       <div transition:panel><Notice tone="good">{silenceDone}</Notice></div>
     {/if}
@@ -167,6 +178,8 @@
           <span class="secondary proj"><ProjectIcon icon={event.project_icon} size={14} /><span>{event.project_name}</span></span>
           <span class="faint">·</span>
           <LevelBadge level={event.level} />
+          {#if reason}<ReasonPill {reason} />{/if}
+          {#if !event.read}<span class="unread-pill">Unread</span>{/if}
           {#if event.source}<span class="faint">·</span><span class="muted">{event.source}</span>{/if}
           {#if event.type}<span class="faint">·</span><span class="muted">{event.type}</span>{/if}
         </div>
@@ -222,7 +235,16 @@
       </Card>
     {/if}
 
-    {#if tags}
+    {#if eventTags.length}
+      <Card title="Tags">
+        <div class="pills">
+          {#each eventTags as [k, v] (k)}
+            <TagPill tagKey={k} value={v} onselect={filterByTag} size="md" />
+          {/each}
+        </div>
+        <p class="caption muted" style="margin-top: 10px">Select a tag to see every event with it.</p>
+      </Card>
+    {:else if tags}
       <Card title="Tags">
         <div class="pills">
           {#each Object.entries(tags) as [k, v] (k)}
@@ -301,8 +323,20 @@
   {/if}
 </div>
 
+
+<MuteDialog
+  {event}
+  open={muteOpen}
+  onclose={() => (muteOpen = false)}
+  ondone={(_, msg) => {
+    silenceDone = msg + ' Future matches are stored but not pushed.'
+    if (event) loadRule(event)
+  }}
+/>
+
 <style>
-  .crumb { display: flex; gap: 8px; align-items: center; font: var(--up-type-meta); }
+  .crumb { display: flex; gap: 8px; align-items: center; font: var(--up-type-meta); min-width: 0; }
+  .crumb .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   /* Cards rise in one after another once the event has loaded. */
   .rise > :global(*) { animation: rise 220ms cubic-bezier(0.2, 0, 0, 1) both; }
   .rise > :global(:nth-child(1)) { animation-delay: 0ms; }
@@ -320,12 +354,11 @@
   h1 { font: var(--up-type-metric); letter-spacing: -0.01em; word-break: break-word; }
   .body { font: var(--up-type-status-line); color: var(--up-text-secondary); white-space: pre-wrap; word-break: break-word; }
   .crumb-row { display: flex; align-items: center; justify-content: space-between; gap: var(--up-space-3); }
-  .silence-menu { display: flex; flex-direction: column; gap: 4px; padding: 10px; border: 1px solid var(--up-border-hairline); border-radius: var(--up-radius-tooltip); background: var(--up-bg); }
   .rule { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: var(--up-type-meta); }
   .pill { font: var(--up-type-code); padding: 3px 10px; border-radius: var(--up-radius-pill); background: var(--up-accent-tint); color: var(--up-accent-hover); }
   .lead { font: var(--up-type-meta); line-height: 1.6; }
-  .silence-menu button { text-align: left; background: none; border: none; cursor: pointer; font: var(--up-type-meta); color: var(--up-ink); padding: 8px 10px; border-radius: var(--up-radius-control); transition: background 120ms ease-out; }
-  .silence-menu button:hover { background: var(--up-bg-hover); }
+  .tools { gap: 6px; flex: none; }
+  .unread-pill { font: var(--up-type-caption); font-weight: 600; padding: 0 8px; line-height: 1.6; border-radius: var(--up-radius-pill); background: var(--up-accent-tint); color: var(--up-accent-hover); }
   .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin-top: var(--up-space-5); padding-top: var(--up-space-4); border-top: 1px solid var(--up-border-hairline); }
   .facts > div { display: flex; flex-direction: column; gap: 2px; font: var(--up-type-meta); min-width: 0; }
   .facts span:last-child { overflow: hidden; text-overflow: ellipsis; }

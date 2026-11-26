@@ -28,8 +28,8 @@
 </script>
 
 <div class="login">
-  <Card title="Sign in">
-    <p class="secondary lead">This Boop server is protected. Use the username and password from its environment.</p>
+  <Card title="Sign in to BoopBoop">
+    <p class="secondary lead">This BoopBoop server is protected. Use the username and password from its environment.</p>
     <form
       onsubmit={(e) => {
         e.preventDefault()

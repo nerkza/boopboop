@@ -3,54 +3,64 @@ import SwiftUI
 /// Design tokens, mirroring the CSS variables in `server/web/src/app.css`.
 enum DS {
     // MARK: Colors
+    /// Adaptive tokens: `Color(light, dark)`. Light values mirror `server/web/src/app.css`;
+    /// dark values follow the web UI's dark palette (canvas #0E1015, card #161922).
     enum Colors {
-        static let bg = Color(hex: 0xFDFDFE)
-        static let bgHover = Color(hex: 0xFAFAFC)
-        static let ink = Color(hex: 0x1A1B25)
-        static let surfaceDark = Color(hex: 0x17181F)
+        static let bg = Color(light: 0xFDFDFE, dark: 0x0E1015)
+        /// Raised surfaces (cards, sheets' cards).
+        static let surface = Color(light: 0xFDFDFE, dark: 0x161922)
+        static let bgHover = Color(light: 0xFAFAFC, dark: 0x1D212D)
+        static let ink = Color(light: 0x1A1B25, dark: 0xF1F3F9)
+        static let surfaceDark = Color(light: 0x17181F, dark: 0x090A0E)
 
         static let text = ink
-        static let textSecondary = Color(hex: 0x6B6D7C)
-        static let textMuted = Color(hex: 0x9C9EAB)
-        static let textInactive = Color(hex: 0xB4B6C2)
-        static let textFaint = Color(hex: 0xC2C4CE)
+        static let textSecondary = Color(light: 0x6B6D7C, dark: 0xA3A8B8)
+        static let textMuted = Color(light: 0x9C9EAB, dark: 0x6E7487)
+        static let textInactive = Color(light: 0xB4B6C2, dark: 0x5A6072)
+        static let textFaint = Color(light: 0xC2C4CE, dark: 0x4A5062)
         static let textOnDark = Color(hex: 0xFDFDFE)
         static let textOnDarkMuted = Color(hex: 0xFDFDFE).opacity(0.55)
 
-        static let borderHairline = Color(hex: 0xF0F1F5)
-        static let borderControl = Color(hex: 0xE4E6EE)
+        static let borderHairline = Color(light: 0xF0F1F5, dark: 0x232735)
+        static let borderControl = Color(light: 0xE4E6EE, dark: 0x2E3345)
         static let dividerOnDark = Color(hex: 0xFDFDFE).opacity(0.12)
 
-        static let accent = Color(hex: 0x7C83E8)
-        static let accentHover = Color(hex: 0x5A62D4)
-        static let accentLine = Color(hex: 0x8B92EC)
-        static let accentTint = Color(hex: 0xEEF0FB)
+        static let accent = Color(light: 0x7C83E8, dark: 0x8B92EC)
+        static let accentHover = Color(light: 0x5A62D4, dark: 0xA9AEF2)
+        static let accentLine = Color(light: 0x8B92EC, dark: 0x9CA2F0)
+        static let accentTint = Color(light: 0xEEF0FB, dark: 0x22264A)
 
-        static let operational = Color(hex: 0xDBDFF8)
-        static let operationalStrong = Color(hex: 0xA9ADD9)
-        static let degraded = Color(hex: 0xF5B266)
-        static let degradedStrong = Color(hex: 0xE0912F)
-        static let outage = Color(hex: 0x9B7BEA)
-        static let outageStrong = Color(hex: 0x8A63E0)
+        static let operational = Color(light: 0xDBDFF8, dark: 0x262B4A)
+        static let operationalStrong = Color(light: 0xA9ADD9, dark: 0xA9AEF0)
+        static let degraded = Color(light: 0xF5B266, dark: 0xF2A957)
+        static let degradedStrong = Color(light: 0xE0912F, dark: 0xF2A957)
+        static let outage = Color(light: 0x9B7BEA, dark: 0x8C6CE6)
+        static let outageStrong = Color(light: 0x8A63E0, dark: 0xB59CF5)
 
-        static let altMint = Color(hex: 0x5FBF9F)
-        static let altBlush = Color(hex: 0xE88CB0)
-        static let altAmber = Color(hex: 0xE8B34C)
+        static let altMint = Color(light: 0x5FBF9F, dark: 0x6FD3B0)
+        static let altBlush = Color(light: 0xE88CB0, dark: 0xF09CBC)
+        static let altAmber = Color(light: 0xE8B34C, dark: 0xF0C060)
 
         // Boop event levels, mapped onto the pastel + strong pattern (same as the web UI).
+        // In dark mode the pastel becomes a deep tint and the strong colour brightens.
         static let levelInfo = operational
         static let levelInfoStrong = operationalStrong
-        static let levelSuccess = Color(hex: 0xDDF3EA)
+        static let levelSuccess = Color(light: 0xDDF3EA, dark: 0x15302A)
         static let levelSuccessStrong = altMint
-        static let levelWarning = Color(hex: 0xFCE8D0)
+        static let levelWarning = Color(light: 0xFCE8D0, dark: 0x3A2A16)
         static let levelWarningStrong = degradedStrong
-        static let levelError = Color(hex: 0xE8DFFA)
+        static let levelError = Color(light: 0xE8DFFA, dark: 0x2C2147)
         static let levelErrorStrong = outageStrong
-        static let levelCritical = outage
-        static let levelCriticalStrong = Color(hex: 0x6A45C4)
+        static let levelCritical = Color(light: 0x9B7BEA, dark: 0x7A5BD6)
+        static let levelCriticalStrong = Color(light: 0x6A45C4, dark: 0xC9B3FF)
 
         /// Healthy/ok status uses mint, per the maintainer's preference.
         static let ok = altMint
+        /// Text on a success notice.
+        static let okText = Color(light: 0x2F8F6E, dark: 0x6FD3B0)
+
+        /// Unread dot / emphasis (follows the app accent through `.tint`).
+        static let unread = accent
     }
 
     // MARK: Radii
@@ -100,6 +110,28 @@ enum DS {
 }
 
 extension Color {
+    /// A colour that follows the current light/dark appearance.
+    init(light: UInt32, dark: UInt32) {
+        self.init(uiColor: UIColor { traits in
+            UIColor(hex: traits.userInterfaceStyle == .dark ? dark : light)
+        })
+    }
+
+    /// `#rrggbb` / `rrggbb` → colour; nil when malformed.
+    init?(hexString: String) {
+        guard let v = HexColor.parse(hexString) else { return nil }
+        self.init(hex: v)
+    }
+
+    /// `#rrggbb` for this colour in the given appearance.
+    func hexString(dark: Bool = false) -> String {
+        let ui = UIColor(self).resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        func c(_ x: CGFloat) -> UInt32 { UInt32((min(max(x, 0), 1) * 255).rounded()) }
+        return HexColor.format((c(r) << 16) | (c(g) << 8) | c(b))
+    }
+
     init(hex: UInt32) {
         self.init(
             .sRGB,
@@ -109,6 +141,33 @@ extension Color {
             opacity: 1
         )
     }
+}
+
+extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(
+            red: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+}
+
+/// `#rrggbb` parsing shared by project colours, tag styles and level overrides.
+enum HexColor {
+    static func parse(_ s: String) -> UInt32? {
+        var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("#") { t.removeFirst() }
+        guard t.count == 6, t.allSatisfy(\.isHexDigit) else { return nil }
+        return UInt32(t, radix: 16)
+    }
+
+    static func format(_ v: UInt32) -> String {
+        String(format: "#%06x", v & 0xFFFFFF)
+    }
+
+    static func isValid(_ s: String) -> Bool { parse(s) != nil }
 }
 
 extension Font {

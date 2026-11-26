@@ -1,7 +1,13 @@
-// Thin typed client for the Boop API. Admin endpoints are unauthenticated in v1.
+// Thin typed client for the Boop API.
 
 export type Level = 'info' | 'success' | 'warning' | 'error' | 'critical'
 export const LEVELS: Level[] = ['info', 'success', 'warning', 'error', 'critical']
+
+export type PushSound = 'default' | 'none' | 'bell' | 'chime' | 'ping' | 'urgent'
+export const PUSH_SOUNDS: PushSound[] = ['default', 'none', 'bell', 'chime', 'ping', 'urgent']
+export type InterruptionLevel = 'auto' | 'passive' | 'active' | 'time-sensitive'
+export const INTERRUPTION_LEVELS: InterruptionLevel[] = ['auto', 'passive', 'active', 'time-sensitive']
+export const MAX_COOLDOWN_SECONDS = 86400
 
 export interface Project {
   id: string
@@ -10,9 +16,18 @@ export interface Project {
   icon: string
   notify: boolean
   min_level: Level
+  /** "" or #rrggbb */
+  color: string
+  tags: string[]
+  push_sound: PushSound
+  interruption_level: InterruptionLevel
+  /** 0 = use the global default cooldown, -1 = off for this project, > 0 = own window in seconds. */
+  cooldown_seconds: number
   created_at: string
   updated_at: string
 }
+
+export type ProjectPatch = Partial<Pick<Project, 'name' | 'icon' | 'notify' | 'min_level' | 'color' | 'tags' | 'push_sound' | 'interruption_level' | 'cooldown_seconds'>>
 
 export interface ProjectCreated extends Project {
   api_key: string
@@ -31,6 +46,8 @@ export interface GroupInfo {
   last_seen: string
 }
 
+export type SuppressedReason = 'silence' | 'quiet_hours' | 'cooldown' | 'project_disabled' | 'below_min_level'
+
 export interface Event {
   id: string
   external_id?: string
@@ -38,6 +55,8 @@ export interface Event {
   project_name: string
   project_slug: string
   project_icon: string
+  /** "" or #rrggbb */
+  project_color?: string
   source: string
   type: string
   level: Level
@@ -49,11 +68,17 @@ export interface Event {
   created_at: string
   silenced: boolean
   silence_id?: string
+  suppressed_reason?: SuppressedReason
+  read: boolean
+  read_at?: string
+  tags?: Record<string, string>
   actions?: EventAction[]
   group?: GroupInfo
 }
 
-export type SilenceField = 'fingerprint' | 'title' | 'source'
+export type SilenceField = 'fingerprint' | 'title' | 'source' | 'type' | 'level' | 'tag' | 'all'
+export const SILENCE_FIELDS: SilenceField[] = ['fingerprint', 'title', 'source', 'type', 'level', 'tag', 'all']
+export type MatchMode = 'exact' | 'contains'
 
 export interface Silence {
   id: string
@@ -61,13 +86,125 @@ export interface Silence {
   project_name?: string
   field: SilenceField
   value: string
+  match_mode: MatchMode
   note: string
+  expires_at?: string
+  active: boolean
   created_at: string
+}
+
+export interface SilenceInput {
+  field: SilenceField
+  value: string
+  project_id?: string
+  match_mode?: MatchMode
+  note?: string
+  expires_at?: string
+  duration_seconds?: number
 }
 
 export interface EventPage {
   events: Event[]
   next_cursor?: string
+  unread_count: number
+}
+
+export interface EventQuery {
+  project?: string
+  level?: string
+  source?: string
+  fingerprint?: string
+  before?: string
+  limit?: number
+  silenced?: string
+  grouped?: boolean
+  q?: string
+  type?: string
+  /** Each entry is `key` or `key=value`; all must match. */
+  tag?: string[]
+  /** 'true' = unread only, 'false' = read only, '' = both. */
+  unread?: string
+}
+
+/** Query string for GET /api/v1/events ("" when no filters). Empty values are dropped. */
+export function buildEventsQuery(params: EventQuery): string {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === '' || v === false) continue
+    if (Array.isArray(v)) {
+      for (const item of v) if (String(item).trim()) q.append(k, String(item).trim())
+    } else if (k === 'q') {
+      const t = String(v).trim()
+      if (t) q.set(k, t)
+    } else q.set(k, String(v))
+  }
+  const qs = q.toString()
+  return qs ? '?' + qs : ''
+}
+
+export interface ReadState {
+  event: Event
+  unread_count: number
+}
+
+export interface ReadAllFilter {
+  project_id?: string
+  level?: string
+  before?: string
+}
+
+export interface QuietHours {
+  enabled: boolean
+  /** HH:MM, 24-hour */
+  start: string
+  end: string
+  /** IANA name */
+  timezone: string
+  /** '' = nothing bypasses */
+  bypass_level: Level | ''
+}
+
+export interface LevelPush {
+  sound: PushSound
+  interruption_level: InterruptionLevel
+}
+
+export interface LevelColor {
+  fill: string
+  strong: string
+}
+
+export interface Preferences {
+  quiet_hours: QuietHours
+  default_cooldown_seconds: number
+  level_push_config: Record<Level, LevelPush>
+  custom_level_colors: Partial<Record<Level, LevelColor>>
+}
+
+export type PreferencesPatch = Partial<Preferences>
+
+export interface TagCount {
+  key: string
+  value: string
+  count: number
+}
+
+export interface TagStyle {
+  id: string
+  tag_key: string
+  /** "" = applies to every value of tag_key */
+  tag_value: string
+  color: string
+  label: string
+  created_at: string
+  updated_at: string
+}
+
+export interface TagStyleInput {
+  tag_key: string
+  tag_value?: string
+  color: string
+  label?: string
 }
 
 export interface Device {
@@ -131,7 +268,8 @@ export interface AuthState {
   authenticated: boolean
 }
 
-export interface Settings {
+/** /api/v1/settings: admin settings with the user preferences flattened in. */
+export interface Settings extends Preferences {
   retention_days: number
   redact_keys: string[]
   default_redact_keys: string[]
@@ -139,6 +277,61 @@ export interface Settings {
   mcp_enabled: boolean
   mcp_token_set: boolean
 }
+
+export type PlayRTDNAuthMode = 'oidc' | 'token' | 'unconfigured'
+
+/** GET /api/v1/integrations/play/status. Never contains a credential. */
+export interface PlayStatus {
+  service_account_configured: boolean
+  service_account_email?: string
+  service_account_error?: string
+  rtdn_auth_mode: PlayRTDNAuthMode
+  /** The X-Boop-Play-Token header fallback is set (it may also be set next to OIDC). */
+  rtdn_token_fallback: boolean
+  rtdn_audience?: string
+  rtdn_service_account?: string
+  webhook_url: string
+  default_gcs_bucket: string
+  apps_count: number
+  enabled_apps_count: number
+}
+
+/** An Android app whose Play Console activity is routed into a project. */
+export interface PlayApp {
+  id: string
+  project_id: string
+  package_name: string
+  app_name: string
+  enabled: boolean
+  rtdn_enabled: boolean
+  reviews_enabled: boolean
+  tracks_enabled: boolean
+  reports_enabled: boolean
+  /** "" = the server's default bucket. */
+  gcs_bucket: string
+  poll_interval_minutes: number
+  /** YYYY-MM-DD of the last daily report sent, or "". */
+  last_report_date: string
+  last_polled_at?: string
+  last_error: string
+  reviews_baselined: boolean
+  reviews_tracked: number
+  tracks_baselined: boolean
+  created_at: string
+  updated_at: string
+}
+
+/** Writable fields; omitted fields keep their value on update. */
+export type PlayAppInput = Partial<Pick<PlayApp, 'project_id' | 'package_name' | 'app_name' | 'enabled' | 'rtdn_enabled' | 'reviews_enabled' | 'tracks_enabled' | 'reports_enabled' | 'gcs_bucket' | 'poll_interval_minutes'>>
+
+export interface PlayPollResult {
+  app: PlayApp
+  emitted_events: number
+  warnings: string[]
+}
+
+export const PLAY_MIN_POLL_MINUTES = 5
+export const PLAY_MAX_POLL_MINUTES = 1440
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -182,18 +375,17 @@ export const api = {
   settings: () => request<Settings>('GET', '/api/v1/settings'),
   updateSettings: (patch: Partial<Settings>) => request<Settings>('PATCH', '/api/v1/settings', patch),
 
-  events: (params: { project?: string; level?: string; source?: string; fingerprint?: string; before?: string; limit?: number; silenced?: string; grouped?: boolean } = {}) => {
-    const q = new URLSearchParams()
-    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '' && v !== false) q.set(k, String(v))
-    const qs = q.toString()
-    return request<EventPage>('GET', '/api/v1/events' + (qs ? '?' + qs : ''))
-  },
+  events: (params: EventQuery = {}) => request<EventPage>('GET', '/api/v1/events' + buildEventsQuery(params)),
   event: (id: string) => request<Event>('GET', `/api/v1/events/${encodeURIComponent(id)}`),
+  markRead: (id: string) => request<ReadState>('POST', `/api/v1/events/${encodeURIComponent(id)}/read`),
+  markUnread: (id: string) => request<ReadState>('POST', `/api/v1/events/${encodeURIComponent(id)}/unread`),
+  readAll: (filter: ReadAllFilter = {}) => request<{ updated: number; unread_count: number }>('POST', '/api/v1/events/read-all', filter),
+  unreadCount: () => request<{ unread_count: number; by_project: Record<string, number> }>('GET', '/api/v1/events/unread-count'),
   eventDeliveries: (id: string) => request<{ deliveries: Delivery[] }>('GET', `/api/v1/events/${encodeURIComponent(id)}/deliveries`),
 
   projects: () => request<{ projects: Project[] }>('GET', '/api/v1/projects'),
   createProject: (input: { name: string; icon?: string }) => request<ProjectCreated>('POST', '/api/v1/projects', input),
-  updateProject: (id: string, patch: Partial<Pick<Project, 'name' | 'icon' | 'notify' | 'min_level'>>) =>
+  updateProject: (id: string, patch: ProjectPatch) =>
     request<Project>('PATCH', `/api/v1/projects/${id}`, patch),
   deleteProject: (id: string) => request<void>('DELETE', `/api/v1/projects/${id}`),
   rotateKey: (id: string) => request<ProjectCreated>('POST', `/api/v1/projects/${id}/rotate-key`),
@@ -206,11 +398,27 @@ export const api = {
   pendingPairings: () => request<{ pairing_tokens: PairingToken[] }>('GET', '/api/v1/pairing'),
   revokePairing: (id: string) => request<void>('DELETE', `/api/v1/pairing/${id}`),
 
-  silences: () => request<{ silences: Silence[]; fields: SilenceField[]; silenced_events: number }>('GET', '/api/v1/silences'),
+  silences: (includeExpired = false) =>
+    request<{ silences: Silence[]; fields: SilenceField[]; match_modes: MatchMode[]; silenced_events: number }>('GET', '/api/v1/silences' + (includeExpired ? '?include_expired=true' : '')),
   silence: (id: string) => request<Silence>('GET', `/api/v1/silences/${id}`),
   unsilence: (eventId: string) => request<{ event: Event; deliveries: Delivery[] }>('POST', `/api/v1/events/${encodeURIComponent(eventId)}/unsilence`),
-  createSilence: (input: { field: SilenceField; value: string; project_id?: string; note?: string }) => request<Silence>('POST', '/api/v1/silences', input),
+  createSilence: (input: SilenceInput) => request<Silence>('POST', '/api/v1/silences', input),
   deleteSilence: (id: string) => request<void>('DELETE', `/api/v1/silences/${id}`),
+
+  preferences: () => request<Preferences>('GET', '/api/v1/preferences'),
+  updatePreferences: (patch: PreferencesPatch) => request<Preferences>('PATCH', '/api/v1/preferences', patch),
+
+  tags: () => request<{ tags: TagCount[] }>('GET', '/api/v1/tags'),
+  tagStyles: () => request<{ tag_styles: TagStyle[] }>('GET', '/api/v1/tag-styles'),
+  putTagStyle: (input: TagStyleInput) => request<TagStyle>('PUT', '/api/v1/tag-styles', input),
+  deleteTagStyle: (id: string) => request<void>('DELETE', `/api/v1/tag-styles/${encodeURIComponent(id)}`),
+
+  playStatus: () => request<PlayStatus>('GET', '/api/v1/integrations/play/status'),
+  playApps: () => request<{ apps: PlayApp[] }>('GET', '/api/v1/integrations/play/apps'),
+  createPlayApp: (input: PlayAppInput & { project_id: string; package_name: string }) => request<PlayApp>('POST', '/api/v1/integrations/play/apps', input),
+  updatePlayApp: (id: string, patch: PlayAppInput) => request<PlayApp>('PATCH', `/api/v1/integrations/play/apps/${encodeURIComponent(id)}`, patch),
+  deletePlayApp: (id: string) => request<void>('DELETE', `/api/v1/integrations/play/apps/${encodeURIComponent(id)}`),
+  pollPlayApp: (id: string) => request<PlayPollResult>('POST', `/api/v1/integrations/play/apps/${encodeURIComponent(id)}/poll`),
 
   test: (project_id?: string) =>
     request<{ event: Event; deliveries: Delivery[]; apns_configured: boolean }>('POST', '/api/v1/test', project_id ? { project_id } : {}),

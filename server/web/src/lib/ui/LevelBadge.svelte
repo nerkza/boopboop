@@ -19,10 +19,11 @@
     white-space: nowrap;
     min-width: 76px; /* same width for every level so chips line up in lists */
   }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
-  .info { color: var(--boop-info-strong); }
-  .success { color: var(--boop-success-strong); }
-  .warning { color: var(--boop-warning-strong); }
-  .error { color: var(--boop-error-strong); }
-  .critical { color: var(--boop-critical-strong); }
+  /* The dot uses the strong colour; the label uses its AA-calibrated text variant. */
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--s); flex-shrink: 0; }
+  .info { color: var(--boop-info-text); --s: var(--boop-info-strong); }
+  .success { color: var(--boop-success-text); --s: var(--boop-success-strong); }
+  .warning { color: var(--boop-warning-text); --s: var(--boop-warning-strong); }
+  .error { color: var(--boop-error-text); --s: var(--boop-error-strong); }
+  .critical { color: var(--boop-critical-text); --s: var(--boop-critical-strong); }
 </style>

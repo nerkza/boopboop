@@ -27,36 +27,42 @@ final class GroupModel {
     var loadingMore = false
     var error: String?
 
-    func refresh(_ client: APIClient, route: GroupRoute) async {
+    func refresh(_ client: APIClient, route: GroupRoute, isCurrentPairing: () -> Bool = { true }) async {
+        guard isCurrentPairing() else { return }
         loading = true
         error = nil
-        defer { loading = false }
+        defer { if isCurrentPairing() { loading = false } }
         do {
             async let headPage = client.events(project: route.projectID, fingerprint: route.fingerprint, grouped: true, limit: 1)
             async let page = client.events(project: route.projectID, fingerprint: route.fingerprint)
-            head = try await headPage.events.first
+            let h = try await headPage.events.first
             let p = try await page
+            guard isCurrentPairing(), !Task.isCancelled else { return }
+            head = h
             withAnimation(DS.Motion.settle) {
                 events = p.events
                 cursor = p.nextCursor
             }
         } catch {
+            guard isCurrentPairing(), !Task.isCancelled else { return }
             self.error = (error as? APIError)?.message ?? error.localizedDescription
         }
     }
 
-    func loadMore(_ client: APIClient, route: GroupRoute) async {
-        guard let cursor, !loadingMore else { return }
+    func loadMore(_ client: APIClient, route: GroupRoute, isCurrentPairing: () -> Bool = { true }) async {
+        guard isCurrentPairing(), let cursor, !loadingMore else { return }
         loadingMore = true
-        defer { loadingMore = false }
+        defer { if isCurrentPairing() { loadingMore = false } }
         do {
             let page = try await client.events(project: route.projectID, fingerprint: route.fingerprint, before: cursor)
+            guard isCurrentPairing(), !Task.isCancelled else { return }
             let known = Set(events.map(\.id))
             withAnimation(DS.Motion.settle) {
                 events += page.events.filter { !known.contains($0.id) }
                 self.cursor = page.nextCursor
             }
         } catch {
+            guard isCurrentPairing(), !Task.isCancelled else { return }
             self.error = (error as? APIError)?.message ?? error.localizedDescription
         }
     }
@@ -65,6 +71,7 @@ final class GroupModel {
 /// Every occurrence of a fingerprint, newest first. Pushed from a grouped inbox row.
 struct GroupView: View {
     @Environment(AppSession.self) private var session
+    @Environment(PreferencesStore.self) private var store
     let route: GroupRoute
     @Binding var selected: EventRoute?
     @State private var model = GroupModel()
@@ -109,7 +116,12 @@ struct GroupView: View {
                     }
                     .listRowBackground(DS.Colors.bg)
                     .listRowSeparator(.hidden)
-                    .task { if let c = session.client { await model.loadMore(c, route: route) } }
+                    .task {
+                        if let c = session.client {
+                            let gen = store.generation
+                            await model.loadMore(c, route: route, isCurrentPairing: { store.generation == gen })
+                        }
+                    }
                 }
             } header: {
                 Text("Occurrences")
@@ -159,7 +171,8 @@ struct GroupView: View {
 
     private func reload() async {
         guard let client = session.client else { return }
-        await model.refresh(client, route: route)
+        let gen = store.generation
+        await model.refresh(client, route: route, isCurrentPairing: { store.generation == gen })
     }
 }
 

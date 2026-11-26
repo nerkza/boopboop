@@ -9,6 +9,8 @@ describe('parseRoute', () => {
     expect(parseRoute('/settings')).toEqual({ name: 'settings', params: {} })
     expect(parseRoute('/setup')).toEqual({ name: 'setup', params: {} })
     expect(parseRoute('/nope').name).toBe('notfound')
+    expect(parseRoute('/?silenced=true')).toEqual({ name: 'inbox', params: {} })
+    expect(parseRoute('/events/evt_1?x=1#top')).toEqual({ name: 'event', params: { id: 'evt_1' } })
   })
   it('round-trips group paths with awkward fingerprints', () => {
     const path = groupPath('prj_1', 'lib/a.ex:49 KeyError?')

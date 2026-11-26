@@ -45,6 +45,23 @@ type Notification struct {
 	Prominent bool
 	// Actions are shown as buttons on the notification (long press / pull down).
 	Actions []Action
+
+	// Sound is the resolved sound: "" or "default" plays the system sound,
+	// "none" plays nothing, anything else plays the bundled <Sound>.caf.
+	Sound string
+	// InterruptionLevel ("passive", "active", "time-sensitive") wins over
+	// Prominent when set.
+	InterruptionLevel string
+	// ThreadID groups notifications on the phone (one thread per project).
+	ThreadID string
+	// Badge sets the app icon badge when non-nil.
+	Badge *int
+
+	// Extra keys for the notification service extension.
+	Level        string
+	ProjectName  string
+	ProjectColor string
+	Tags         map[string]string
 }
 
 // Action is a notification button that opens a URL.
@@ -58,27 +75,151 @@ type Action struct {
 // category with the real labels before the alert is shown.
 const CategoryWithActions = "boop.event.actions"
 
-// Payload builds the APNs JSON body for n.
+// ErrPayloadTooLarge is returned when a notification cannot fit Apple's limit
+// even with its optional keys dropped and its text cut (only possible with
+// very long action URLs).
+var ErrPayloadTooLarge = errors.New("apns: payload exceeds 4096 bytes")
+
+// Payload builds the APNs JSON body for n, never larger than MaxPayloadSize.
+// When the full payload is too large it drops, in order: tags; then
+// project_color, project_name and level; then cuts aps.alert.body and then
+// aps.alert.title (on a character boundary, ending in "…"). If long action URLs
+// still push the payload over the limit, actions are dropped from the push (the
+// full actions remain in event detail) and the alert text is kept. event_id and
+// project_id are always kept.
 func Payload(n Notification) ([]byte, error) {
+	origTitle, origBody := n.Title, n.Body
+	// The service extension formats level/tags subtitles and action buttons,
+	// so it must run whenever any of them is present.
+	mutable := len(n.Actions) > 0 || n.Level != "" || len(n.Tags) > 0
+	b, err := json.Marshal(buildPayload(n, mutable))
+	if err != nil || len(b) <= MaxPayloadSize {
+		return b, err
+	}
+	n.Tags = nil
+	if b, err = json.Marshal(buildPayload(n, mutable)); err != nil || len(b) <= MaxPayloadSize {
+		return b, err
+	}
+	n.ProjectColor, n.ProjectName, n.Level = "", "", ""
+	if b, err = json.Marshal(buildPayload(n, mutable)); err != nil || len(b) <= MaxPayloadSize {
+		return b, err
+	}
+	if b, ok, err := fitText(n, mutable, func(n *Notification) *string { return &n.Body }); err != nil || ok {
+		return b, err
+	}
+	n.Body = ""
+	if b, ok, err := fitText(n, mutable, func(n *Notification) *string { return &n.Title }); err != nil || ok {
+		return b, err
+	}
+	// Action URLs alone exceeded the payload budget: drop actions from the push
+	// so the alert still delivers (all actions stay stored in event detail).
+	if len(n.Actions) > 0 {
+		n.Actions = nil
+		n.Title, n.Body = origTitle, origBody
+		mutable = false
+		if b, err = json.Marshal(buildPayload(n, mutable)); err != nil || len(b) <= MaxPayloadSize {
+			return b, err
+		}
+		if b, ok, err := fitText(n, mutable, func(n *Notification) *string { return &n.Body }); err != nil || ok {
+			return b, err
+		}
+		n.Body = ""
+		if b, ok, err := fitText(n, mutable, func(n *Notification) *string { return &n.Title }); err != nil || ok {
+			return b, err
+		}
+	}
+	return nil, ErrPayloadTooLarge
+}
+
+// fitText cuts the field picked by field to the longest prefix (plus "…")
+// that keeps the payload within MaxPayloadSize. ok is false when even an
+// empty field does not fit.
+func fitText(n Notification, mutable bool, field func(*Notification) *string) ([]byte, bool, error) {
+	text := *field(&n)
+	// Byte offsets of every character boundary, so a cut never splits one.
+	cuts := make([]int, 0, len(text)+1)
+	for i := range text {
+		cuts = append(cuts, i)
+	}
+	cuts = append(cuts, len(text))
+	try := func(k int) ([]byte, error) {
+		m := n
+		if k == len(cuts)-1 {
+			*field(&m) = text
+		} else if k == 0 {
+			*field(&m) = ""
+		} else {
+			*field(&m) = text[:cuts[k]] + "…"
+		}
+		return json.Marshal(buildPayload(m, mutable))
+	}
+	best, lo, hi := []byte(nil), 0, len(cuts)-1
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		b, err := try(mid)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(b) <= MaxPayloadSize {
+			best, lo = b, mid+1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best, best != nil, nil
+}
+
+func buildPayload(n Notification, mutable bool) map[string]any {
 	aps := map[string]any{
 		"alert": map[string]string{"title": n.Title, "body": n.Body},
-		"sound": "default",
 	}
-	if n.Prominent {
+	switch n.Sound {
+	case "", "default":
+		aps["sound"] = "default"
+	case "none":
+	default:
+		aps["sound"] = n.Sound + ".caf"
+	}
+	if n.InterruptionLevel != "" {
+		aps["interruption-level"] = n.InterruptionLevel
+	} else if n.Prominent {
 		aps["interruption-level"] = "time-sensitive"
+	}
+	if n.ThreadID != "" {
+		aps["thread-id"] = n.ThreadID
+	}
+	if n.Badge != nil {
+		aps["badge"] = *n.Badge
+	}
+	if mutable {
+		aps["mutable-content"] = 1
 	}
 	payload := map[string]any{
 		"aps":        aps,
 		"event_id":   n.EventID,
 		"project_id": n.ProjectID,
 	}
+	if n.Level != "" {
+		payload["level"] = n.Level
+	}
+	if n.ProjectName != "" {
+		payload["project_name"] = n.ProjectName
+	}
+	if n.ProjectColor != "" {
+		payload["project_color"] = n.ProjectColor
+	}
+	if len(n.Tags) > 0 {
+		payload["tags"] = n.Tags
+	}
 	if len(n.Actions) > 0 {
 		aps["category"] = CategoryWithActions
-		aps["mutable-content"] = 1
 		payload["actions"] = n.Actions
 	}
-	return json.Marshal(payload)
+	return payload
 }
+
+// MaxPayloadSize is Apple's limit for a regular remote notification.
+const MaxPayloadSize = 4096
 
 // Error is a non-2xx response from APNs.
 type Error struct {

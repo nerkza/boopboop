@@ -1,6 +1,8 @@
-# Building a Boop client
+# Building a BoopBoop (Boop) client
 
 This file is a prompt. Point your LLM at it ("build me a Boop client for <language> following integration-llms.md") and it has everything it needs. It is also a readable spec for humans.
+
+BoopBoop is a fork of [chrisgreg/boop](https://github.com/chrisgreg/boop). It keeps Boop's wire format, so a client written from this file works with both: the same `POST /api/v1/events` endpoint, `boop_proj_…` keys and `BOOP_*` settings. The v2 additions below (`tags`, `dedupe`, `Idempotency-Key`) are optional; a Boop v1 server ignores them.
 
 ## What Boop is
 
@@ -39,8 +41,10 @@ Send a JSON object. Only `title` is required.
 | `level` | string | One of `info` (default), `success`, `warning`, `error`, `critical`. Anything else is rejected. `critical` produces a prominent (time-sensitive) push. |
 | `source` | string | Optional, ≤ 200. What produced the event: `"cron"`, `"error_tracker"`, `"github_actions"`, your library's name. Used for filtering. |
 | `type` | string | Optional, ≤ 200. A category within the source, e.g. `"error"`, `"deploy"`. |
-| `external_id` | string | Optional, ≤ 200. Your own id for the event (for cross-referencing). Not used for deduplication. |
-| `fingerprint` | string | Optional, ≤ 200. A stable grouping key for "the same thing happening again". The inbox collapses events sharing a fingerprint into one row with a count and first/last seen, and silence rules can match on it. Every occurrence is still stored and pushed; it is not deduplication. |
+| `external_id` | string | Optional, ≤ 200. Your own id for the event (for cross-referencing). Used for de-duplication only when `dedupe` is `true`. |
+| `dedupe` | boolean | Optional, default `false`. With `true`, a repeat of the same `external_id` (or `Idempotency-Key` header) in the same project returns the stored event (`200`, `"deduplicated": true`) instead of creating and pushing a new one. `true` without either `external_id` or `Idempotency-Key` is rejected (`422`). |
+| `tags` | object | Optional flat `{"key": "value"}` strings: at most 50, keys 1–100 characters without `=`, values ≤ 256. Shown as coloured pills, filterable, and usable in mute rules. Scalar values under `data.tags` are merged in (explicit `tags` win). |
+| `fingerprint` | string | Optional, ≤ 200. A stable grouping key for "the same thing happening again". The inbox collapses events sharing a fingerprint into one row with a count and first/last seen, silence rules can match on it, and the push cooldown is per fingerprint. Every occurrence is still stored; it is not de-duplication. |
 | `occurred_at` | string | Optional RFC 3339 timestamp (`2026-08-28T12:51:44Z`). Defaults to receipt time. |
 | `data` | object | Optional free-form JSON object, ≤ 256 KB. Anything you like; unknown keys are preserved verbatim. Arrays at the top level are rejected — it must be an object. |
 | `actions` | array | Optional, at most 3 of `{"label": string, "url": string}`. Buttons on the notification and in the event detail that open the URL. Label 1–40 characters; URL absolute with a scheme (`https://…` or an app scheme like `myapp://…`; `javascript:`, `data:`, `file:` are rejected). A client should expose this as a simple list, e.g. `actions: [{label: "Open deploy", url: run_url}]`. |
@@ -75,11 +79,13 @@ Content-Type: application/json
 {"title": "Deploy complete", "body": "uini deployed", "level": "success", "source": "deploy"}
 ```
 
-Success: `201 Created`
+Success: `201 Created` with the stored event (at least `id` and `created_at`; BoopBoop returns the full event and `"deduplicated": false`). Read only the fields you need, so the client works with both servers.
 
 ```json
-{"id": "evt_w4zosnovd6huj6dh", "created_at": "2026-08-28T14:10:46.716098000Z"}
+{"id": "evt_w4zosnovd6huj6dh", "created_at": "2026-08-28T14:10:46.716098000Z", "deduplicated": false}
 ```
+
+**De-duplication (opt-in).** To make a send safe to repeat — a retry after a timeout, a webhook delivered twice — either set `"dedupe": true` with an `external_id`, or send an `Idempotency-Key: <key>` header (≤ 200 characters; it wins over `external_id` and does not need `dedupe`). A repeat answers `200 OK` with the stored event and `"deduplicated": true`; nothing is pushed again. Treat both `200` and `201` as success. A client should expose this as an option (for example `idempotency_key:`) and send it on every retry of the same logical event. Without it, retries can create duplicates, so keep retries few.
 
 Errors are JSON with the same shape everywhere:
 
@@ -96,13 +102,13 @@ Errors are JSON with the same shape everywhere:
 | 5xx | `internal` | Server fault | Retry with backoff |
 | — | (network error / timeout) | Server unreachable | Retry with backoff |
 
-Push delivery happens asynchronously after the 201; the response does not tell you whether a phone received it. The user may have silence rules (by fingerprint, title, or source) that store an event without pushing it — a stable `fingerprint` per distinct problem is what makes those rules useful, so send one when you can.
+Push delivery happens asynchronously after the 201; the response does not tell you whether a phone received it. The user may have mute rules (by fingerprint, title, source, type, level, tag or project, often timed), quiet hours, or a per-fingerprint push cooldown that store an event without pushing it — a stable `fingerprint` per distinct problem is what makes those useful, so send one when you can.
 
 ## Behaviour a good client has
 
 1. **Never crash or block the host application.** Sending a notification is a side effect; a failure to send must degrade to a returned error (or a log line for the async variant), never an exception that takes the caller down. Catch everything.
 2. **Sync and async sends.** `send(...)` returns `{ok, %{id, created_at}}` / `{error, reason}` (or the language's equivalent). `send_async(...)` fires and forgets on a background task/thread/pool and never raises. Make the async variant the one you'd recommend for hot paths.
-3. **Retries: small and bounded.** Retry only network errors and 5xx, at most 2–3 attempts with jittered backoff (e.g. 200 ms, 800 ms). Never retry 4xx.
+3. **Retries: small and bounded.** Retry only network errors and 5xx, at most 2–3 attempts with jittered backoff (e.g. 200 ms, 800 ms). Never retry 4xx. When the caller gave an idempotency key or `external_id` with `dedupe`, send the same one on every retry.
 4. **Timeouts on everything.** No unbounded waits.
 5. **Redact before transmit** (list above). Provide a way to add keys.
 6. **Truncate rather than fail** when a string exceeds its limit (title 200, body 4000); when `data` is over 256 KB, drop the largest values or the whole `data` and note it in `body`, rather than dropping the event.
@@ -117,7 +123,8 @@ Push delivery happens asynchronously after the 201; the response does not tell y
 ```
 Boop.send("Backup complete")
 Boop.send(title: "Payment received", body: "£19.99", level: :success, source: "polar",
-          data: %{customer_id: "123", amount: 19.99, currency: "GBP"})
+          tags: %{env: "prod"}, data: %{customer_id: "123", amount: 19.99, currency: "GBP"})
+Boop.send(title: "Order 42 paid", idempotency_key: "order-42-paid")   # safe to repeat
 Boop.send(%Boop.Event{title: "Backup failed", level: :error, data: %{host: "db-01"}})
 Boop.send_async(...)          # same arguments, returns immediately, never raises
 Boop.Event.new(...)           # build/validate without sending
@@ -149,4 +156,4 @@ curl -i "$BOOP_URL/api/v1/events" \
   -d '{"title": "Hello from curl", "level": "info", "source": "curl"}'
 ```
 
-Expect `HTTP/1.1 201 Created` and the event in the Boop inbox. Every client you build should be able to reproduce exactly this request.
+Expect `HTTP/1.1 201 Created` and the event in the inbox. Every client you build should be able to reproduce exactly this request.

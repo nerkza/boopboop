@@ -49,6 +49,7 @@ targets:
     sources:
       - path: BoopNotificationService
       - path: Boop/Notifications/NotificationActions.swift
+      - path: Boop/Notifications/NotificationSubtitle.swift
       - path: Boop/Models/EventAction.swift
     settings:
       base:

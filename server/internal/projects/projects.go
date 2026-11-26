@@ -4,6 +4,7 @@ package projects
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -13,6 +14,13 @@ import (
 	"github.com/chrisgreg/boop/server/internal/database"
 	"github.com/chrisgreg/boop/server/internal/events/levels"
 	"github.com/chrisgreg/boop/server/internal/ids"
+	"github.com/chrisgreg/boop/server/internal/settings"
+)
+
+// Limits on project customisation.
+const (
+	MaxTags   = 20
+	MaxTagLen = 40
 )
 
 // ErrNotFound is returned when a project does not exist.
@@ -23,14 +31,24 @@ var ErrInvalid = errors.New("invalid project")
 
 // Project is a group of events with its own API key.
 type Project struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Slug      string `json:"slug"`
-	Icon      string `json:"icon"`
-	Notify    bool   `json:"notify"`
-	MinLevel  string `json:"min_level"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	Icon     string `json:"icon"`
+	Notify   bool   `json:"notify"`
+	MinLevel string `json:"min_level"`
+	// Color is an optional #RRGGBB accent ("" = none).
+	Color string   `json:"color"`
+	Tags  []string `json:"tags"`
+	// PushSound overrides the level's sound unless "default".
+	PushSound string `json:"push_sound"`
+	// InterruptionLevel overrides the level's interruption level unless "auto".
+	InterruptionLevel string `json:"interruption_level"`
+	// CooldownSeconds: 0 inherits the global default cooldown, -1 turns the
+	// cooldown off for this project, > 0 is the project's own window.
+	CooldownSeconds int    `json:"cooldown_seconds"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 // Input is the writable subset of a project.
@@ -39,6 +57,12 @@ type Input struct {
 	Icon     *string `json:"icon"`
 	Notify   *bool   `json:"notify"`
 	MinLevel *string `json:"min_level"`
+
+	Color             *string   `json:"color"`
+	Tags              *[]string `json:"tags"`
+	PushSound         *string   `json:"push_sound"`
+	InterruptionLevel *string   `json:"interruption_level"`
+	CooldownSeconds   *int      `json:"cooldown_seconds"`
 }
 
 // Store persists projects.
@@ -49,14 +73,92 @@ type Store struct {
 // New returns a Store.
 func New(db *sql.DB) *Store { return &Store{db: db} }
 
-const cols = `id, name, slug, icon, notify, min_level, created_at, updated_at`
+const cols = `id, name, slug, icon, notify, min_level, created_at, updated_at, color, tags_json, push_sound, interruption_level, cooldown_seconds`
 
 func scan(row interface{ Scan(...any) error }) (Project, error) {
 	var p Project
 	var notify int
-	err := row.Scan(&p.ID, &p.Name, &p.Slug, &p.Icon, &notify, &p.MinLevel, &p.CreatedAt, &p.UpdatedAt)
+	var tags string
+	err := row.Scan(&p.ID, &p.Name, &p.Slug, &p.Icon, &notify, &p.MinLevel, &p.CreatedAt, &p.UpdatedAt, &p.Color, &tags, &p.PushSound, &p.InterruptionLevel, &p.CooldownSeconds)
 	p.Notify = notify == 1
+	if json.Unmarshal([]byte(tags), &p.Tags) != nil || p.Tags == nil {
+		p.Tags = []string{}
+	}
 	return p, err
+}
+
+// applyCustomisation validates and copies the customisation fields of in onto p.
+func applyCustomisation(p *Project, in Input) error {
+	if in.Color != nil {
+		c := strings.TrimSpace(*in.Color)
+		if c != "" && !settings.ValidHexColor(c) {
+			return fmt.Errorf("%w: color must be empty or #RRGGBB", ErrInvalid)
+		}
+		p.Color = strings.ToLower(c)
+	}
+	if in.Tags != nil {
+		tags, err := NormalizeTags(*in.Tags)
+		if err != nil {
+			return err
+		}
+		p.Tags = tags
+	}
+	if in.PushSound != nil {
+		v := strings.TrimSpace(*in.PushSound)
+		if v == "" {
+			v = settings.SoundDefault
+		}
+		if !settings.ValidSound(v) {
+			return fmt.Errorf("%w: push_sound must be one of %s", ErrInvalid, strings.Join(settings.Sounds, ", "))
+		}
+		p.PushSound = v
+	}
+	if in.InterruptionLevel != nil {
+		v := strings.TrimSpace(*in.InterruptionLevel)
+		if v == "" {
+			v = settings.InterruptionAuto
+		}
+		if !settings.ValidInterruptionLevel(v) {
+			return fmt.Errorf("%w: interruption_level must be one of %s", ErrInvalid, strings.Join(settings.InterruptionLevels, ", "))
+		}
+		p.InterruptionLevel = v
+	}
+	if in.CooldownSeconds != nil {
+		if n := *in.CooldownSeconds; n < -1 || n > settings.MaxCooldownSeconds {
+			return fmt.Errorf("%w: cooldown_seconds must be -1 (off), 0 (use the default) or up to %d", ErrInvalid, settings.MaxCooldownSeconds)
+		}
+		p.CooldownSeconds = *in.CooldownSeconds
+	}
+	return nil
+}
+
+// NormalizeTags trims, drops empties and duplicates, and enforces the limits.
+func NormalizeTags(in []string) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, t := range in {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			continue
+		}
+		if len(t) > MaxTagLen {
+			return nil, fmt.Errorf("%w: tags must be %d characters or fewer", ErrInvalid, MaxTagLen)
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	if len(out) > MaxTags {
+		return nil, fmt.Errorf("%w: at most %d tags are allowed", ErrInvalid, MaxTags)
+	}
+	return out, nil
+}
+
+func tagsJSON(tags []string) string {
+	if len(tags) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(tags)
+	return string(b)
 }
 
 // Create inserts a project and returns it along with its raw API key. The raw
@@ -95,7 +197,11 @@ func (s *Store) Create(ctx context.Context, in Input) (Project, string, error) {
 	}
 	key := auth.NewSecret(auth.PrefixProjectKey)
 	now := ids.Now()
-	p := Project{ID: ids.New("prj"), Name: name, Icon: icon, Notify: notify, MinLevel: minLevel, CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: ids.New("prj"), Name: name, Icon: icon, Notify: notify, MinLevel: minLevel, CreatedAt: now, UpdatedAt: now,
+		Tags: []string{}, PushSound: settings.SoundDefault, InterruptionLevel: settings.InterruptionAuto}
+	if err := applyCustomisation(&p, in); err != nil {
+		return Project{}, "", err
+	}
 
 	base := Slugify(name)
 	for i := 0; i < 20; i++ {
@@ -103,8 +209,9 @@ func (s *Store) Create(ctx context.Context, in Input) (Project, string, error) {
 		if i > 0 {
 			p.Slug = fmt.Sprintf("%s-%d", base, i+1)
 		}
-		_, err := s.db.ExecContext(ctx, `INSERT INTO projects (`+cols+`, api_key_hash) VALUES (?,?,?,?,?,?,?,?,?)`,
-			p.ID, p.Name, p.Slug, p.Icon, boolInt(p.Notify), p.MinLevel, p.CreatedAt, p.UpdatedAt, auth.Hash(key))
+		_, err := s.db.ExecContext(ctx, `INSERT INTO projects (`+cols+`, api_key_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			p.ID, p.Name, p.Slug, p.Icon, boolInt(p.Notify), p.MinLevel, p.CreatedAt, p.UpdatedAt,
+			p.Color, tagsJSON(p.Tags), p.PushSound, p.InterruptionLevel, p.CooldownSeconds, auth.Hash(key))
 		if err == nil {
 			return p, key, nil
 		}
@@ -202,9 +309,12 @@ func (s *Store) Update(ctx context.Context, id string, in Input) (Project, error
 		}
 		p.MinLevel = *in.MinLevel
 	}
+	if err := applyCustomisation(&p, in); err != nil {
+		return Project{}, err
+	}
 	p.UpdatedAt = ids.Now()
-	_, err = s.db.ExecContext(ctx, `UPDATE projects SET name=?, icon=?, notify=?, min_level=?, updated_at=? WHERE id=?`,
-		p.Name, p.Icon, boolInt(p.Notify), p.MinLevel, p.UpdatedAt, p.ID)
+	_, err = s.db.ExecContext(ctx, `UPDATE projects SET name=?, icon=?, notify=?, min_level=?, color=?, tags_json=?, push_sound=?, interruption_level=?, cooldown_seconds=?, updated_at=? WHERE id=?`,
+		p.Name, p.Icon, boolInt(p.Notify), p.MinLevel, p.Color, tagsJSON(p.Tags), p.PushSound, p.InterruptionLevel, p.CooldownSeconds, p.UpdatedAt, p.ID)
 	return p, err
 }
 

@@ -14,7 +14,7 @@
 
   let { onfinished }: { onfinished: () => void } = $props()
 
-  const STEPS = ['Server', 'Apple Push Notifications', 'iPhone', 'First project', 'Test Boop']
+  const STEPS = ['Server', 'Apple Push Notifications', 'iPhone', 'First project', 'Test BoopBoop']
   let step = $state(0)
   let status = $state<Status | null>(null)
   let error = $state('')
@@ -77,7 +77,7 @@
 
 <div class="setup">
   <div class="hero">
-    <h1>Welcome to Boop</h1>
+    <h1>Welcome to BoopBoop</h1>
     <p class="secondary">A few steps to your first push notification.</p>
   </div>
 
@@ -100,7 +100,7 @@
         <div><span class="k">Base URL</span><span class="mono">{status?.base_url ?? '—'}</span></div>
         <div><span class="k">Version</span><span>{status?.version ?? '—'}</span></div>
       </div>
-      <p class="lead secondary" style="margin-top: 16px">Your phone must be able to reach the base URL over HTTPS. If it shows a local address, set BOOP_BASE_URL to your public address and put Boop behind your reverse proxy.</p>
+      <p class="lead secondary" style="margin-top: 16px">Your phone must be able to reach the base URL over HTTPS. If it shows a local address, set BOOP_BASE_URL to your public address and put BoopBoop behind your reverse proxy.</p>
       <p class="lead secondary">Back up by copying the database file. The APNs key should be backed up separately.</p>
     </Card>
   {:else if step === 1}
@@ -109,22 +109,22 @@
         <StatusDot tone="ok">Configured · {status.apns.bundle_id} · {status.apns.environment}</StatusDot>
       {:else}
         <StatusDot tone="warn">Not configured{status?.apns.error ? ` · ${status.apns.error}` : ''}</StatusDot>
-        <p class="lead secondary" style="margin-top: 12px">Boop works without this, but pushes are skipped until it is set. You can come back later.</p>
+        <p class="lead secondary" style="margin-top: 12px">BoopBoop works without this, but pushes are skipped until it is set. You can come back later.</p>
       {/if}
       <ol class="howto">
-        <li>Sign in to the Apple Developer portal and create an App identifier for the Boop app.</li>
+        <li>Sign in to the Apple Developer portal and create an App identifier for the BoopBoop app.</li>
         <li>Enable the Push Notifications capability on it.</li>
         <li>Under Keys, create an Apple Push Notifications service (APNs) key and download the .p8 file. It can only be downloaded once.</li>
         <li>Note the Team id (top right of the portal) and the Key id shown next to the key.</li>
         <li>Use the same bundle identifier in Xcode when you build the iOS app.</li>
-        <li>Mount the .p8 into the container and set the environment below, then restart Boop.</li>
+        <li>Mount the .p8 into the container and set the environment below, then restart BoopBoop.</li>
       </ol>
       <CodeBlock code={`APNS_TEAM_ID=YOUR_TEAM_ID\nAPNS_KEY_ID=YOUR_KEY_ID\nAPNS_BUNDLE_ID=com.example.Boop\nAPNS_PRIVATE_KEY_PATH=/run/secrets/apns.p8`} />
       <div class="actions"><Button variant="secondary" size="sm" onclick={refresh}>Re-check</Button></div>
     </Card>
   {:else if step === 2}
     <Card title="iPhone">
-      <p class="lead secondary">Build the open-source Boop iOS app with your own Apple team and bundle identifier, install it on your phone, then pair it here.</p>
+      <p class="lead secondary">Build the open-source BoopBoop iOS app with your own Apple team and bundle identifier, install it on your phone, then pair it here.</p>
       {#if paired}
         <div style="margin-top: 12px"><StatusDot tone="ok">{status?.devices} device{status?.devices === 1 ? '' : 's'} paired</StatusDot></div>
       {/if}
@@ -155,7 +155,7 @@
       {/if}
     </Card>
   {:else}
-    <Card title="Test Boop">
+    <Card title="Test BoopBoop">
       <p class="lead secondary">Create a test event and push it to every paired phone.</p>
       <div class="row" style="margin-top: 12px">
         <Button onclick={sendTest} disabled={testing || (status?.projects ?? 0) === 0}>{testing ? 'Sending' : 'Send test notification'}</Button>

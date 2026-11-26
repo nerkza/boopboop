@@ -22,10 +22,3 @@ struct PairingResult: Codable, Sendable {
     let device: Device
     let credential: String
 }
-
-struct Project: Codable, Identifiable, Sendable, Hashable {
-    let id: String
-    let name: String
-    let slug: String
-    let icon: String
-}

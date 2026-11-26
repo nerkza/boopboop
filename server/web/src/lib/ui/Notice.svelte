@@ -14,7 +14,7 @@
     box-shadow: var(--up-ring-inset);
   }
   .info { background: var(--up-accent-tint); color: var(--up-accent-hover); }
-  .warn { background: var(--boop-warning); color: var(--up-degraded-strong); }
-  .bad { background: var(--boop-error); color: var(--up-outage-strong); }
-  .good { background: var(--boop-success); color: #2F8F6E; }
+  .warn { background: var(--boop-warning); color: var(--boop-warning-text); }
+  .bad { background: var(--boop-error); color: var(--boop-error-text); }
+  .good { background: var(--boop-success); color: var(--boop-success-text); }
 </style>

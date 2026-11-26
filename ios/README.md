@@ -20,6 +20,8 @@ Then in Xcode:
 
 `Boop.entitlements` ships with `aps-environment: development`; Xcode switches it to `production` automatically when you archive. Match the server: `APNS_ENVIRONMENT=sandbox` for a debug build installed from Xcode, `production` for TestFlight or an archive.
 
+To keep your team ID out of git on a public fork, copy `LocalSigning.xcconfig.example` to `LocalSigning.xcconfig` (gitignored), set `DEVELOPMENT_TEAM`, and pass `-xcconfig LocalSigning.xcconfig` to `xcodebuild`. If you set the team or bundle id in Xcode instead, do not commit the resulting `project.pbxproj` change.
+
 The project file is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). If you edit `project.yml`, run `xcodegen generate` in `ios/`. Editing the bundle id and team in Xcode is fine too.
 
 ## Pair it
@@ -32,6 +34,15 @@ The project file is generated from `project.yml` with [XcodeGen](https://github.
 The server address in the pairing code comes from `BOOP_BASE_URL`. It must be reachable from the phone (HTTPS in production). For local development, `http://<your-mac-ip>:8080` works: `Info.plist` allows plain-HTTP local networking.
 
 ## What it does
+
+v2 (needs a server with the v2 core API; older servers still work, the new screens stay empty):
+
+- Light, dark or system appearance, accent colours, and synced custom level colours.
+- Display & Layout: compact, comfortable or card rows; toggles for body preview, source, project colour stripe and tags.
+- Search (`q`), filters for project, level, tags and unread, read/unread state with the app badge, and mark all read.
+- Swipe actions: read/unread and **Mute…** (fingerprint, title, source, type, level, tag or whole project, for 15m to forever).
+- Mutes tab (active and expired mutes, quiet hours), Projects tab (colour, icon, tags, push sound, interruption level, cooldown), tag styles.
+- Bundled push sounds `bell`, `chime`, `ping` and `urgent` (`Boop/Resources/Sounds`). The notification extension adds the level and tags as a subtitle.
 
 - Inbox grouped by day, pull to refresh, cursor pagination, project and level filters.
 - Group repeats: events sharing a fingerprint show as one row (`KeyError ×47 · First seen 09:31 · Last seen 10:42`) that opens the occurrences. Toggle in the filter menu.

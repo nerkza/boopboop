@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +33,20 @@ const (
 	MaxActions     = 3
 	MaxActionLabel = 40
 	MaxActionURL   = 2048
+	MaxTags        = 50
+	MaxTagKey      = 100
+	MaxTagValue    = 256
+	MaxDedupeKey   = 255
+)
+
+// Suppression reasons recorded in events.suppressed_reason when an event is
+// stored but not pushed.
+const (
+	SuppressedSilence         = "silence"
+	SuppressedQuietHours      = "quiet_hours"
+	SuppressedCooldown        = "cooldown"
+	SuppressedProjectDisabled = "project_disabled"
+	SuppressedBelowMinLevel   = "below_min_level"
 )
 
 // Action is a button attached to an event: on the phone it appears on the
@@ -88,32 +104,50 @@ type Input struct {
 	OccurredAt  string          `json:"occurred_at"`
 	Data        json.RawMessage `json:"data"`
 	Actions     []Action        `json:"actions"`
+	// Tags are flat key/value labels. Scalar values under data.tags are merged
+	// in too; these top-level tags win on a key collision.
+	Tags map[string]string `json:"tags"`
+	// DedupeKey, when set, makes ingestion idempotent per project: a second
+	// event with the same key returns the first one and stores nothing. It is
+	// never read from JSON; callers set it explicitly (Sentry event ids, Play
+	// Console keys, or native events that opt in). A bare ExternalID is only
+	// a reference and never de-duplicates on its own.
+	DedupeKey string `json:"-"`
 }
 
 // Event is a stored event.
 type Event struct {
-	ID          string          `json:"id"`
-	ExternalID  string          `json:"external_id,omitempty"`
-	ProjectID   string          `json:"project_id"`
-	ProjectName string          `json:"project_name"`
-	ProjectSlug string          `json:"project_slug"`
-	ProjectIcon string          `json:"project_icon"`
-	Source      string          `json:"source"`
-	Type        string          `json:"type"`
-	Level       string          `json:"level"`
-	Title       string          `json:"title"`
-	Body        string          `json:"body"`
-	Fingerprint string          `json:"fingerprint"`
-	Data        json.RawMessage `json:"data"`
-	Actions     []Action        `json:"actions,omitempty"`
-	OccurredAt  string          `json:"occurred_at"`
-	CreatedAt   string          `json:"created_at"`
+	ID          string `json:"id"`
+	ExternalID  string `json:"external_id,omitempty"`
+	ProjectID   string `json:"project_id"`
+	ProjectName string `json:"project_name"`
+	ProjectSlug string `json:"project_slug"`
+	ProjectIcon string `json:"project_icon"`
+	// ProjectColor is the project's #RRGGBB accent, "" when unset.
+	ProjectColor string          `json:"project_color"`
+	Source       string          `json:"source"`
+	Type         string          `json:"type"`
+	Level        string          `json:"level"`
+	Title        string          `json:"title"`
+	Body         string          `json:"body"`
+	Fingerprint  string          `json:"fingerprint"`
+	Data         json.RawMessage `json:"data"`
+	Actions      []Action        `json:"actions,omitempty"`
+	OccurredAt   string          `json:"occurred_at"`
+	CreatedAt    string          `json:"created_at"`
 	// SilenceID is set when a silence rule stopped this event from being pushed.
 	SilenceID string `json:"silence_id,omitempty"`
 	Silenced  bool   `json:"silenced"`
+	// SuppressedReason says why the event was stored without a push ("" = pushed or queued).
+	SuppressedReason string            `json:"suppressed_reason,omitempty"`
+	ReadAt           string            `json:"read_at,omitempty"`
+	Read             bool              `json:"read"`
+	Tags             map[string]string `json:"tags,omitempty"`
 	// Group is set in grouped listings for events that carry a fingerprint: this
 	// event is the latest of Count occurrences sharing (project, fingerprint).
 	Group *GroupInfo `json:"group,omitempty"`
+	// DeliveryPending is true while the event still awaits push dispatch.
+	DeliveryPending bool `json:"-"`
 }
 
 // GroupInfo summarises the occurrences behind a grouped row.
@@ -140,12 +174,18 @@ type Filter struct {
 	// Grouped collapses events sharing a non-empty fingerprint within a project
 	// into one row (the latest occurrence) annotated with Group.
 	Grouped bool
+	Type    string
+	// Tags requires every entry: "key=value" (exact value) or "key" (tag present).
+	Tags   []string
+	Unread *bool // nil = any
 }
 
 // Page is a page of events plus the cursor for the next page ("" when exhausted).
 type Page struct {
 	Events     []Event `json:"events"`
 	NextCursor string  `json:"next_cursor,omitempty"`
+	// UnreadCount is the total number of unread events (all projects), set by the API.
+	UnreadCount int `json:"unread_count"`
 }
 
 // Store persists events.
@@ -175,6 +215,10 @@ func Validate(in Input, r *redact.Redactor) (Input, []byte, error) {
 	if !levels.Valid(in.Level) {
 		return in, nil, fmt.Errorf("%w: level must be one of %s", ErrInvalid, strings.Join(levels.All, ", "))
 	}
+	in.DedupeKey = strings.TrimSpace(in.DedupeKey)
+	if len(in.DedupeKey) > MaxDedupeKey {
+		return in, nil, fmt.Errorf("%w: the de-duplication key must be %d characters or fewer", ErrInvalid, MaxDedupeKey)
+	}
 	for _, f := range []*string{&in.ExternalID, &in.Source, &in.Type, &in.Fingerprint} {
 		*f = strings.TrimSpace(*f)
 		if len(*f) > 200 {
@@ -197,6 +241,11 @@ func Validate(in Input, r *redact.Redactor) (Input, []byte, error) {
 	}
 	in.Actions = actions
 
+	tags, err := validateTags(in.Tags)
+	if err != nil {
+		return in, nil, err
+	}
+
 	data := []byte("{}")
 	if len(in.Data) > 0 && string(in.Data) != "null" {
 		if len(in.Data) > MaxDataSize {
@@ -206,20 +255,105 @@ func Validate(in Input, r *redact.Redactor) (Input, []byte, error) {
 		if err := json.Unmarshal(in.Data, &v); err != nil {
 			return in, nil, fmt.Errorf("%w: data must be a JSON object", ErrInvalid)
 		}
+		redacted := r.Apply(v).(map[string]any)
 		var err error
-		data, err = json.Marshal(r.Apply(v))
+		data, err = json.Marshal(redacted)
 		if err != nil {
 			return in, nil, err
 		}
+		tags = mergeDataTags(tags, redacted["tags"])
 	}
+	for k := range tags {
+		if r.Sensitive(k) {
+			tags[k] = redact.Placeholder
+		}
+	}
+	in.Tags = tags
 	return in, data, nil
 }
 
-// Create validates, redacts and stores an event for projectID.
+// validateTags checks explicit top-level tags strictly.
+func validateTags(in map[string]string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(in) > MaxTags {
+		return nil, fmt.Errorf("%w: at most %d tags are allowed", ErrInvalid, MaxTags)
+	}
+	for k, v := range in {
+		k = strings.TrimSpace(k)
+		if k == "" || strings.Contains(k, "=") || len(k) > MaxTagKey {
+			return nil, fmt.Errorf("%w: tag keys must be 1-%d characters without \"=\"", ErrInvalid, MaxTagKey)
+		}
+		if len(v) > MaxTagValue {
+			return nil, fmt.Errorf("%w: tag values must be %d characters or fewer", ErrInvalid, MaxTagValue)
+		}
+		out[k] = strings.TrimSpace(v)
+	}
+	return out, nil
+}
+
+// mergeDataTags adds scalar values of a data.tags object to tags, without
+// overriding explicit tags. Unusable keys are skipped and long values clipped,
+// since this data comes from arbitrary payloads (e.g. Sentry).
+func mergeDataTags(tags map[string]string, raw any) map[string]string {
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return tags
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, rawKey := range keys {
+		k := strings.TrimSpace(rawKey)
+		if k == "" || strings.Contains(k, "=") || len(k) > MaxTagKey {
+			continue
+		}
+		if _, exists := tags[k]; exists {
+			continue
+		}
+		if len(tags) >= MaxTags {
+			break
+		}
+		var v string
+		switch t := obj[rawKey].(type) {
+		case string:
+			v = t
+		case float64:
+			v = strconv.FormatFloat(t, 'f', -1, 64)
+		case bool:
+			v = strconv.FormatBool(t)
+		default:
+			continue // nested values and null are not tags
+		}
+		v = strings.TrimSpace(v)
+		if len(v) > MaxTagValue {
+			v = strings.ToValidUTF8(v[:MaxTagValue], "") // never split a character
+		}
+		tags[k] = v
+	}
+	return tags
+}
+
+// Create validates, redacts and stores an event for projectID. A repeated
+// in.DedupeKey returns the event already stored for it.
 func (s *Store) Create(ctx context.Context, projectID string, in Input, r *redact.Redactor) (Event, error) {
+	e, _, err := s.CreateOrGet(ctx, projectID, in, r)
+	return e, err
+}
+
+// CreateOrGet is Create that also reports whether in.DedupeKey was already
+// stored for the project, in which case nothing is inserted and the existing
+// event is returned. The check and insert share one transaction. Without a
+// DedupeKey every call inserts a new event.
+//
+// A new event is stored with delivery_pending = 1 in the same transaction, so
+// a push decision cut short (request cancelled, process restarted) is resumed
+// from the database. The delivery pipeline clears it.
+func (s *Store) CreateOrGet(ctx context.Context, projectID string, in Input, r *redact.Redactor) (Event, bool, error) {
 	in, data, err := Validate(in, r)
 	if err != nil {
-		return Event{}, err
+		return Event{}, false, err
 	}
 	e := Event{
 		ID:          ids.New("evt"),
@@ -240,32 +374,77 @@ func (s *Store) Create(ctx context.Context, projectID string, in Input, r *redac
 	if len(e.Actions) > 0 {
 		b, err := json.Marshal(e.Actions)
 		if err != nil {
-			return Event{}, err
+			return Event{}, false, err
 		}
 		actionsJSON = string(b)
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO events
-		(id, external_id, project_id, source, type, level, title, body, fingerprint, payload_json, actions_json, occurred_at, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		e.ID, nullable(e.ExternalID), e.ProjectID, e.Source, e.Type, e.Level, e.Title, e.Body, e.Fingerprint, string(e.Data), actionsJSON, e.OccurredAt, e.CreatedAt)
-	if err != nil {
-		return Event{}, err
+	tagsJSON := "{}"
+	if len(in.Tags) > 0 {
+		b, err := json.Marshal(in.Tags)
+		if err != nil {
+			return Event{}, false, err
+		}
+		tagsJSON = string(b)
 	}
-	return s.Get(ctx, e.ID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Event{}, false, err
+	}
+	defer tx.Rollback()
+	if in.DedupeKey != "" {
+		var existing string
+		err := tx.QueryRowContext(ctx, `SELECT event_id FROM event_dedupe WHERE project_id = ? AND dedupe_key = ?`, projectID, in.DedupeKey).Scan(&existing)
+		if err == nil {
+			if err := tx.Commit(); err != nil {
+				return Event{}, false, err
+			}
+			got, err := s.Get(context.WithoutCancel(ctx), existing)
+			return got, true, err
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return Event{}, false, err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO events
+		(id, external_id, project_id, source, type, level, title, body, fingerprint, payload_json, actions_json, tags_json, occurred_at, created_at, delivery_pending)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`,
+		e.ID, nullable(e.ExternalID), e.ProjectID, e.Source, e.Type, e.Level, e.Title, e.Body, e.Fingerprint, string(e.Data), actionsJSON, tagsJSON, e.OccurredAt, e.CreatedAt)
+	if err != nil {
+		return Event{}, false, err
+	}
+	if in.DedupeKey != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO event_dedupe (project_id, dedupe_key, event_id, created_at) VALUES (?,?,?,?)`,
+			projectID, in.DedupeKey, e.ID, e.CreatedAt); err != nil {
+			return Event{}, false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Event{}, false, err
+	}
+	got, err := s.Get(context.WithoutCancel(ctx), e.ID)
+	return got, false, err
 }
 
-const selectCols = `e.id, COALESCE(e.external_id, ''), e.project_id, p.name, p.slug, p.icon, e.source, e.type, e.level, e.title, e.body, e.fingerprint, e.payload_json, e.actions_json, e.occurred_at, e.created_at, COALESCE(e.silence_id, '')`
+const selectCols = `e.id, COALESCE(e.external_id, ''), e.project_id, p.name, p.slug, p.icon, e.source, e.type, e.level, e.title, e.body, e.fingerprint, e.payload_json, e.actions_json, e.occurred_at, e.created_at, COALESCE(e.silence_id, ''),
+	p.color, e.suppressed_reason, COALESCE(e.read_at, ''), e.tags_json, e.delivery_pending`
 
 const fromClause = ` FROM events e JOIN projects p ON p.id = e.project_id`
 
 func scan(row interface{ Scan(...any) error }, extra ...any) (Event, error) {
 	var e Event
-	var data, actions string
-	dest := []any{&e.ID, &e.ExternalID, &e.ProjectID, &e.ProjectName, &e.ProjectSlug, &e.ProjectIcon, &e.Source, &e.Type, &e.Level, &e.Title, &e.Body, &e.Fingerprint, &data, &actions, &e.OccurredAt, &e.CreatedAt, &e.SilenceID}
+	var data, actions, tags string
+	var pending int
+	dest := []any{&e.ID, &e.ExternalID, &e.ProjectID, &e.ProjectName, &e.ProjectSlug, &e.ProjectIcon, &e.Source, &e.Type, &e.Level, &e.Title, &e.Body, &e.Fingerprint, &data, &actions, &e.OccurredAt, &e.CreatedAt, &e.SilenceID,
+		&e.ProjectColor, &e.SuppressedReason, &e.ReadAt, &tags, &pending}
 	dest = append(dest, extra...)
 	err := row.Scan(dest...)
 	e.Data = json.RawMessage(data)
 	e.Silenced = e.SilenceID != ""
+	e.Read = e.ReadAt != ""
+	e.DeliveryPending = pending == 1
+	if tags != "" && tags != "{}" {
+		_ = json.Unmarshal([]byte(tags), &e.Tags)
+	}
 	if actions != "" && actions != "[]" {
 		_ = json.Unmarshal([]byte(actions), &e.Actions)
 	}
@@ -324,8 +503,29 @@ func filterClause(f Filter, alias string) (where []string, args []any) {
 	}
 	if f.Query != "" {
 		q := strings.ToLower(strings.TrimSpace(f.Query))
-		where = append(where, "(instr(lower("+a+"title), ?) > 0 OR instr(lower("+a+"body), ?) > 0 OR instr(lower("+a+"source), ?) > 0 OR instr(lower("+a+"fingerprint), ?) > 0 OR instr(lower("+a+"payload_json), ?) > 0)")
-		args = append(args, q, q, q, q, q)
+		where = append(where, "(instr(lower("+a+"title), ?) > 0 OR instr(lower("+a+"body), ?) > 0 OR instr(lower("+a+"source), ?) > 0 OR instr(lower("+a+"fingerprint), ?) > 0 OR instr(lower("+a+"type), ?) > 0 OR instr(lower("+a+"payload_json), ?) > 0 OR instr(lower("+a+"tags_json), ?) > 0)")
+		args = append(args, q, q, q, q, q, q, q)
+	}
+	if f.Type != "" {
+		where = append(where, a+"type = ?")
+		args = append(args, f.Type)
+	}
+	for _, t := range f.Tags {
+		key, value, hasValue := strings.Cut(t, "=")
+		if hasValue {
+			where = append(where, "EXISTS (SELECT 1 FROM json_each("+a+"tags_json) jt WHERE jt.key = ? AND jt.value = ?)")
+			args = append(args, strings.TrimSpace(key), strings.TrimSpace(value))
+		} else {
+			where = append(where, "EXISTS (SELECT 1 FROM json_each("+a+"tags_json) jt WHERE jt.key = ?)")
+			args = append(args, strings.TrimSpace(key))
+		}
+	}
+	if f.Unread != nil {
+		if *f.Unread {
+			where = append(where, a+"read_at IS NULL")
+		} else {
+			where = append(where, a+"read_at IS NOT NULL")
+		}
 	}
 	return where, args
 }
@@ -430,16 +630,180 @@ func (s *Store) List(ctx context.Context, f Filter) (Page, error) {
 	return page, nil
 }
 
-// SetSilence records which rule silenced an event.
+// SetSilence records which rule silenced an event. The push decision is
+// final, so the event leaves the pending delivery queue.
 func (s *Store) SetSilence(ctx context.Context, eventID, silenceID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE events SET silence_id = ? WHERE id = ?`, silenceID, eventID)
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET silence_id = ?, suppressed_reason = 'silence', delivery_pending = 0 WHERE id = ?`, silenceID, eventID)
 	return err
 }
 
-// ClearSilence removes the silenced flag from an event.
+// ClearSilence removes the silenced flag (and the matching suppression reason) from an event.
 func (s *Store) ClearSilence(ctx context.Context, eventID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE events SET silence_id = NULL WHERE id = ?`, eventID)
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET silence_id = NULL,
+		suppressed_reason = CASE WHEN suppressed_reason = 'silence' THEN '' ELSE suppressed_reason END WHERE id = ?`, eventID)
 	return err
+}
+
+// SetSuppressed records why an event was stored without a push and takes it
+// out of the pending delivery queue.
+func (s *Store) SetSuppressed(ctx context.Context, eventID, reason string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET suppressed_reason = ?, delivery_pending = 0 WHERE id = ?`, reason, eventID)
+	return err
+}
+
+// ClearPending marks an event's push as done (sent, failed or skipped).
+func (s *Store) ClearPending(ctx context.Context, eventID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE events SET delivery_pending = 0 WHERE id = ?`, eventID)
+	return err
+}
+
+// Pending returns the ids of events whose push was not finished, oldest first.
+func (s *Store) Pending(ctx context.Context, limit int) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM events WHERE delivery_pending = 1 ORDER BY created_at, id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// IsPending reports whether an event still waits for its push.
+func (s *Store) IsPending(ctx context.Context, eventID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT delivery_pending FROM events WHERE id = ?`, eventID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return n == 1, err
+}
+
+// MarkRead sets read_at (keeping an earlier read time) and returns the event.
+func (s *Store) MarkRead(ctx context.Context, id string, now time.Time) (Event, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE events SET read_at = COALESCE(read_at, ?) WHERE id = ?`, ids.Format(now), id)
+	if err != nil {
+		return Event{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Event{}, ErrNotFound
+	}
+	return s.Get(ctx, id)
+}
+
+// MarkUnread clears read_at and returns the event.
+func (s *Store) MarkUnread(ctx context.Context, id string) (Event, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE events SET read_at = NULL WHERE id = ?`, id)
+	if err != nil {
+		return Event{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Event{}, ErrNotFound
+	}
+	return s.Get(ctx, id)
+}
+
+// ReadAllFilter narrows ReadAll. Empty fields match everything.
+type ReadAllFilter struct {
+	ProjectID string `json:"project_id"` // id or slug
+	Level     string `json:"level"`
+	// Before is an RFC 3339 timestamp (events created before it) or an event
+	// id (that event and every older one).
+	Before string `json:"before"`
+}
+
+// ReadAll marks every matching unread event read and returns how many changed.
+func (s *Store) ReadAll(ctx context.Context, f ReadAllFilter, now time.Time) (int64, error) {
+	where := []string{"read_at IS NULL"}
+	var args []any
+	if f.ProjectID != "" {
+		where = append(where, "(project_id = ? OR project_id IN (SELECT id FROM projects WHERE slug = ?))")
+		args = append(args, f.ProjectID, f.ProjectID)
+	}
+	if f.Level != "" {
+		if !levels.Valid(f.Level) {
+			return 0, fmt.Errorf("%w: level must be one of %s", ErrInvalid, strings.Join(levels.All, ", "))
+		}
+		where = append(where, "level = ?")
+		args = append(args, f.Level)
+	}
+	if f.Before != "" {
+		if t, err := ids.Parse(f.Before); err == nil {
+			where = append(where, "created_at < ?")
+			args = append(args, ids.Format(t))
+		} else {
+			var createdAt string
+			err := s.db.QueryRowContext(ctx, `SELECT created_at FROM events WHERE id = ?`, f.Before).Scan(&createdAt)
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, fmt.Errorf("%w: before must be an RFC 3339 timestamp or a known event id", ErrInvalid)
+			}
+			if err != nil {
+				return 0, err
+			}
+			where = append(where, "(created_at < ? OR (created_at = ? AND id <= ?))")
+			args = append(args, createdAt, createdAt, f.Before)
+		}
+	}
+	args = append([]any{ids.Format(now)}, args...)
+	res, err := s.db.ExecContext(ctx, `UPDATE events SET read_at = ? WHERE `+strings.Join(where, " AND "), args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// UnreadCount returns the number of unread events overall and per project id.
+func (s *Store) UnreadCount(ctx context.Context) (int, map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT project_id, COUNT(*) FROM events WHERE read_at IS NULL GROUP BY project_id`)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	total, by := 0, map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return 0, nil, err
+		}
+		by[id] = n
+		total += n
+	}
+	return total, by, rows.Err()
+}
+
+// TagCount is one distinct tag pair seen in recent events.
+type TagCount struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+// RecentTags returns distinct tag pairs from the latest scan events, most
+// frequent first, at most max pairs.
+func (s *Store) RecentTags(ctx context.Context, scan, max int) ([]TagCount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT jt.key, CAST(jt.value AS TEXT), COUNT(*) AS n
+		FROM (SELECT tags_json FROM events ORDER BY created_at DESC, id DESC LIMIT ?) e, json_each(e.tags_json) jt
+		GROUP BY jt.key, jt.value ORDER BY n DESC, jt.key, jt.value LIMIT ?`, scan, max)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TagCount{}
+	for rows.Next() {
+		var t TagCount
+		if err := rows.Scan(&t.Key, &t.Value, &t.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 // CountSilenced returns how many stored events were silenced.

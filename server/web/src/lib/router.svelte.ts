@@ -2,12 +2,12 @@
 // unknown path, so deep links work.
 
 export interface Route {
-  name: 'inbox' | 'event' | 'group' | 'projects' | 'devices' | 'settings' | 'setup' | 'notfound'
+  name: 'inbox' | 'event' | 'group' | 'projects' | 'devices' | 'integrations' | 'settings' | 'setup' | 'notfound'
   params: Record<string, string>
 }
 
 function parse(path: string): Route {
-  const p = path.replace(/\/+$/, '') || '/'
+  const p = path.split(/[?#]/)[0].replace(/\/+$/, '') || '/'
   if (p === '/') return { name: 'inbox', params: {} }
   const ev = p.match(/^\/events\/([^/]+)$/)
   if (ev) return { name: 'event', params: { id: decodeURIComponent(ev[1]) } }
@@ -15,16 +15,21 @@ function parse(path: string): Route {
   if (grp) return { name: 'group', params: { project: decodeURIComponent(grp[1]), fingerprint: decodeURIComponent(grp[2]) } }
   if (p === '/projects') return { name: 'projects', params: {} }
   if (p === '/devices') return { name: 'devices', params: {} }
+  if (p === '/integrations') return { name: 'integrations', params: {} }
   if (p === '/settings') return { name: 'settings', params: {} }
   if (p === '/setup') return { name: 'setup', params: {} }
   return { name: 'notfound', params: {} }
 }
 
-const state = $state({ path: typeof location !== 'undefined' ? location.pathname : '/' })
+const state = $state({ path: typeof location !== 'undefined' ? location.pathname + location.search : '/' })
 
 export const router = {
   get path() {
     return state.path
+  },
+  /** The path without any query string. */
+  get pathname() {
+    return state.path.split(/[?#]/)[0]
   },
   get route(): Route {
     return parse(state.path)
@@ -40,7 +45,7 @@ export const router = {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('popstate', () => {
-    state.path = location.pathname
+    state.path = location.pathname + location.search
   })
 }
 

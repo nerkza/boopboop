@@ -78,4 +78,133 @@ final class APIClientTests: XCTestCase {
             XCTFail("wrong error type \(error)")
         }
     }
+
+    // MARK: v2 endpoints
+
+    private func capture(_ body: String, status: Int = 200) -> () -> URLRequest? {
+        nonisolated(unsafe) var captured: URLRequest?
+        StubProtocol.handler = { req in
+            captured = req
+            return (status, Data(body.utf8))
+        }
+        return { captured }
+    }
+
+    private func bodyJSON(_ req: URLRequest?) throws -> [String: Any] {
+        let data = try XCTUnwrap(req?.httpBody ?? req?.httpBodyStream.map { s in
+            s.open(); defer { s.close() }
+            var d = Data(); var buf = [UInt8](repeating: 0, count: 1024)
+            while s.hasBytesAvailable { let n = s.read(&buf, maxLength: 1024); if n > 0 { d.append(buf, count: n) } else { break } }
+            return d
+        })
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testEventQueryBuildsSearchTagsAndUnread() async throws {
+        let req = capture(#"{"events":[],"unread_count":3}"#)
+        var q = APIClient.EventQuery()
+        q.project = "prj_1"
+        q.source = "sentry"
+        q.type = "error"
+        q.tags = ["env=prod", "region"]
+        q.unread = true
+        q.query = "  timeout  "
+        q.grouped = true
+        q.limit = 25
+        let page = try await client.events(q)
+        XCTAssertEqual(page.unreadCount, 3)
+        let items = URLComponents(url: try XCTUnwrap(req()?.url), resolvingAgainstBaseURL: false)!.queryItems!
+        XCTAssertEqual(items.filter { $0.name == "tag" }.map { $0.value }, ["env=prod", "region"])
+        XCTAssertEqual(items.first { $0.name == "q" }?.value, "timeout")
+        XCTAssertEqual(items.first { $0.name == "unread" }?.value, "true")
+        XCTAssertEqual(items.first { $0.name == "source" }?.value, "sentry")
+        XCTAssertEqual(items.first { $0.name == "type" }?.value, "error")
+        XCTAssertEqual(items.first { $0.name == "grouped" }?.value, "true")
+        XCTAssertEqual(items.first { $0.name == "limit" }?.value, "25")
+    }
+
+    func testEventQueryOmitsEmptyValues() {
+        let items = APIClient.EventQuery(project: "", query: "   ").items
+        XCTAssertEqual(items.map { $0.name }, ["limit"])
+        XCTAssertEqual(APIClient.EventQuery(unread: false).items.first { $0.name == "unread" }?.value, "false")
+    }
+
+    func testMarkReadAndReadAll() async throws {
+        let event = #"{"id":"evt_1","project_id":"p","title":"t","level":"info","occurred_at":"2026-11-26T10:00:00Z","created_at":"2026-11-26T10:00:00Z","read":true}"#
+        var req = capture(#"{"event":\#(event),"unread_count":4}"#)
+        let r = try await client.markRead(id: "evt_1")
+        XCTAssertEqual(r.unreadCount, 4)
+        XCTAssertTrue(r.event.read)
+        XCTAssertEqual(req()?.httpMethod, "POST")
+        XCTAssertEqual(req()?.url?.path(), "/api/v1/events/evt_1/read")
+
+        req = capture(#"{"updated":9,"unread_count":0}"#)
+        let all = try await client.readAll(.init(projectID: "prj_1", level: .error))
+        XCTAssertEqual(all.updated, 9)
+        XCTAssertEqual(req()?.url?.path(), "/api/v1/events/read-all")
+        let body = try bodyJSON(req())
+        XCTAssertEqual(body["project_id"] as? String, "prj_1")
+        XCTAssertEqual(body["level"] as? String, "error")
+        XCTAssertNil(body["before"])
+    }
+
+    func testUnreadCountDecodes() async throws {
+        _ = capture(#"{"unread_count":5,"by_project":{"prj_1":3,"prj_2":2}}"#)
+        let u = try await client.unreadCount()
+        XCTAssertEqual(u.unreadCount, 5)
+        XCTAssertEqual(u.byProject["prj_1"], 3)
+    }
+
+    func testSilencesListCreateDelete() async throws {
+        var req = capture(#"{"silences":[],"fields":[],"match_modes":[],"silenced_events":0}"#)
+        _ = try await client.silences(includeExpired: true)
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(req()?.url), resolvingAgainstBaseURL: false)?.queryItems?.first?.value, "true")
+
+        req = capture(#"{"id":"sil_1","field":"tag","value":"env=prod","match_mode":"exact","note":"","active":true,"created_at":"2026-11-26T10:00:00Z"}"#, status: 201)
+        let s = try await client.createSilence(SilenceInput(projectID: "prj_1", field: .tag, value: "env=prod", matchMode: .exact, durationSeconds: 900))
+        XCTAssertEqual(s.id, "sil_1")
+        let body = try bodyJSON(req())
+        XCTAssertEqual(body["field"] as? String, "tag")
+        XCTAssertEqual(body["duration_seconds"] as? Int, 900)
+        XCTAssertEqual(body["project_id"] as? String, "prj_1")
+        XCTAssertNil(body["expires_at"])
+        XCTAssertNil(body["note"])
+
+        req = capture("", status: 204)
+        try await client.deleteSilence(id: "sil_1")
+        XCTAssertEqual(req()?.httpMethod, "DELETE")
+        XCTAssertEqual(req()?.url?.path(), "/api/v1/silences/sil_1")
+    }
+
+    func testPreferencesPatchAndProjects() async throws {
+        var req = capture(#"{"quiet_hours":{"enabled":true,"start":"22:00","end":"07:00","timezone":"UTC","bypass_level":""},"default_cooldown_seconds":0,"level_push_config":{},"custom_level_colors":{}}"#)
+        let p = try await client.updatePreferences(PreferencesUpdate(quietHours: QuietHours(enabled: true, start: "22:00", end: "07:00", timezone: "UTC", bypassLevel: "")))
+        XCTAssertEqual(p.quietHours.bypassLevel, "")
+        XCTAssertEqual(req()?.httpMethod, "PATCH")
+        let body = try bodyJSON(req())
+        XCTAssertEqual(Array(body.keys), ["quiet_hours"])
+        XCTAssertEqual((body["quiet_hours"] as? [String: Any])?["bypass_level"] as? String, "")
+
+        req = capture(#"{"projects":[{"id":"prj_1","name":"Uini","slug":"uini","icon":""}]}"#)
+        let projects = try await client.projects()
+        XCTAssertEqual(projects.map(\.id), ["prj_1"])
+
+        req = capture(#"{"id":"prj_1","name":"Uini","slug":"uini","icon":"","notify":false}"#)
+        var u = ProjectUpdate()
+        u.notify = false
+        let updated = try await client.updateProject(id: "prj_1", u)
+        XCTAssertFalse(updated.notify)
+        XCTAssertEqual(req()?.url?.path(), "/api/v1/projects/prj_1")
+        XCTAssertEqual(try bodyJSON(req())["notify"] as? Bool, false)
+    }
+
+    func testTagStylesUpsert() async throws {
+        let req = capture(##"{"id":"ts_1","tag_key":"env","tag_value":"prod","color":"#ff0000","label":"","created_at":"x","updated_at":"x"}"##, status: 201)
+        let st = try await client.upsertTagStyle(TagStyleInput(tagKey: "env", tagValue: "prod", color: "#ff0000"))
+        XCTAssertEqual(st.tagValue, "prod")
+        XCTAssertEqual(req()?.httpMethod, "PUT")
+        let body = try bodyJSON(req())
+        XCTAssertEqual(body["tag_key"] as? String, "env")
+        XCTAssertNil(body["label"])
+    }
 }

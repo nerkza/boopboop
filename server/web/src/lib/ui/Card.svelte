@@ -19,6 +19,8 @@
     border: 1px solid var(--up-border-hairline);
     border-radius: var(--up-radius-card);
     padding: var(--up-space-5);
+    box-shadow: var(--up-shadow-card);
+    min-width: 0;
   }
   .flush { padding: var(--up-space-2); padding-top: var(--up-space-4); }
   .compact { padding: 14px var(--up-space-4); }

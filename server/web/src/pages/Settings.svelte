@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type Status, type Settings, type Project, type Delivery, type Silence, type SilenceField } from '../lib/api'
+  import { api, type Status, type Settings, type Project, type Delivery } from '../lib/api'
   import { relative, duration, retentionLabel, compact } from '../lib/format'
   import Card from '../lib/ui/Card.svelte'
   import Button from '../lib/ui/Button.svelte'
@@ -13,7 +13,11 @@
   import Metric from '../lib/ui/Metric.svelte'
   import { panel, pop, reorder, soft } from '../lib/motion'
   import Skeleton from '../lib/ui/Skeleton.svelte'
-  import { link } from '../lib/router.svelte'
+  import AppearanceCard from './settings/AppearanceCard.svelte'
+  import DeliveryCard from './settings/DeliveryCard.svelte'
+  import SilencesCard from './settings/SilencesCard.svelte'
+  import TagStylesCard from './settings/TagStylesCard.svelte'
+  import { prefs } from '../lib/prefs.svelte'
 
   let status = $state<Status | null>(null)
   let settings = $state<Settings | null>(null)
@@ -23,49 +27,11 @@
   let testResult = $state<{ deliveries: Delivery[]; apns_configured: boolean } | null>(null)
   let newKey = $state('')
   let testProject = $state('')
-  let silences = $state<Silence[]>([])
-  let silencedEvents = $state(0)
-  let silField = $state<SilenceField>('title')
-  let silValue = $state('')
-  let silProject = $state('')
-  let silNote = $state('')
-
-  async function loadSilences() {
-    try {
-      const r = await api.silences()
-      silences = r.silences
-      silencedEvents = r.silenced_events
-    } catch (e: any) {
-      error = e.message
-    }
-  }
-
-  async function addSilence() {
-    if (!silValue.trim()) return
-    try {
-      await api.createSilence({ field: silField, value: silValue.trim(), project_id: silProject || undefined, note: silNote.trim() || undefined })
-      silValue = ''
-      silNote = ''
-      await loadSilences()
-    } catch (e: any) {
-      error = e.message
-    }
-  }
-
-  async function removeSilence(s: Silence) {
-    try {
-      await api.deleteSilence(s.id)
-      silences = silences.filter((x) => x.id !== s.id)
-    } catch (e: any) {
-      error = e.message
-    }
-  }
-
   async function load() {
     try {
       ;[status, settings] = await Promise.all([api.status(), api.settings()])
       projects = (await api.projects()).projects
-      await loadSilences()
+      if (settings) prefs.set({ quiet_hours: settings.quiet_hours, default_cooldown_seconds: settings.default_cooldown_seconds, level_push_config: settings.level_push_config, custom_level_colors: settings.custom_level_colors })
     } catch (e: any) {
       error = e.message
     }
@@ -190,7 +156,7 @@
       {#if !status.apns.configured}
         <div style="margin-top: 16px">
           <Notice tone="warn">
-            Pushes are stored but not sent. {status.apns.error ? status.apns.error + '.' : ''} Set the APNS_* environment variables and restart Boop.
+            Pushes are stored but not sent. {status.apns.error ? status.apns.error + '.' : ''} Set the APNS_* environment variables and restart BoopBoop.
           </Notice>
         </div>
       {:else if lastPush?.status === 'failed' && lastPush.error}
@@ -211,7 +177,7 @@
       {/if}
     </Card>
 
-    <Card title="Test Boop">
+    <Card title="Test BoopBoop">
       <p class="secondary lead">Creates a test event and pushes it to every paired phone.</p>
       <div class="row" style="margin-top: 12px; flex-wrap: wrap">
         <Select bind:value={testProject} options={[{ value: '', label: projects.length ? `Project: ${projects[projects.length - 1]?.name}` : 'No project yet' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]} style="width: 220px" aria-label="Project" />
@@ -237,6 +203,11 @@
     </Card>
   {/if}
 
+  <AppearanceCard onerror={(m) => (error = m)} />
+  <DeliveryCard onerror={(m) => (error = m)} />
+  <SilencesCard {projects} onerror={(m) => (error = m)} />
+  <TagStylesCard onerror={(m) => (error = m)} />
+
   {#if settings}
     <Card title="Retention">
       <SettingRow label="Keep events for" hint="Older events are deleted automatically once an hour. Unlimited keeps everything. If BOOP_RETENTION_DAYS is set in the environment it overrides this on restart.">
@@ -249,40 +220,6 @@
       <SettingRow label="MCP endpoint" hint={settings.mcp_token_set ? 'Connect with the BOOP_MCP_TOKEN bearer token, a device credential, or your admin login.' : 'No BOOP_MCP_TOKEN is set: device credentials and the admin login work; set the env var to give an agent its own token.'}>
         <Switch checked={settings.mcp_enabled} onchange={setMCP} label="MCP endpoint" />
       </SettingRow>
-    </Card>
-
-    <Card title="Silences">
-      <p class="secondary lead">Events matching a rule are still stored and shown, but never pushed to a phone. Add rules from an event's page or here. Fingerprint and source match exactly; title ignores case.</p>
-      <p class="lead" style="margin-top: 8px"><a href="/?silenced=true" onclick={link}>{silencedEvents} silenced event{silencedEvents === 1 ? '' : 's'}</a> · open one to unsilence it or push it now.</p>
-      {#if silences.length === 0}
-        <p class="muted" style="margin-top: 12px">No silences.</p>
-      {:else}
-        <div class="sils" style="margin-top: 12px">
-          {#each silences as s (s.id)}
-            <div class="sil" animate:reorder out:soft>
-              <div class="sil-main">
-                <span class="pill custom">{s.field}</span>
-                <span class="mono sv">{s.value}</span>
-                <span class="muted caption">· {s.project_name || 'every project'}{s.note ? ` · ${s.note}` : ''} · {relative(s.created_at)}</span>
-              </div>
-              <Button variant="danger" size="sm" onclick={() => removeSilence(s)}>Remove</Button>
-            </div>
-          {/each}
-        </div>
-      {/if}
-      <form
-        class="sil-form"
-        onsubmit={(e) => {
-          e.preventDefault()
-          addSilence()
-        }}
-      >
-        <Select bind:value={silField} options={[{ value: 'title', label: 'Title' }, { value: 'fingerprint', label: 'Fingerprint' }, { value: 'source', label: 'Source' }]} style="width: 130px" aria-label="Field" />
-        <Input bind:value={silValue} placeholder="Value to match" aria-label="Value" mono />
-        <Select bind:value={silProject} options={[{ value: '', label: 'Every project' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]} style="width: 160px" aria-label="Project" />
-        <Input bind:value={silNote} placeholder="Note (optional)" aria-label="Note" style="width: 180px" />
-        <Button variant="secondary" type="submit" disabled={!silValue.trim()}>Add</Button>
-      </form>
     </Card>
 
     <Card title="Redaction">
@@ -316,15 +253,11 @@
   .status > div { display: flex; flex-direction: column; gap: 3px; font: var(--up-type-meta); min-width: 0; }
   .status span:last-child { overflow: hidden; text-overflow: ellipsis; }
   .k { font: var(--up-type-caption); color: var(--up-text-muted); }
+  /* Long status lines (e.g. the admin login hint) wrap instead of widening the page on phones. */
+  .status :global(.s) { white-space: normal; align-items: flex-start; }
+  .status :global(.s .dot) { margin-top: 5px; }
   .lead { font: var(--up-type-meta); line-height: 1.6; }
   .keys { display: flex; flex-wrap: wrap; gap: 8px; }
-  .sils { display: flex; flex-direction: column; gap: 6px; }
-  .sil { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: var(--up-radius-control); transition: background 120ms ease-out; }
-  .sil:hover { background: var(--up-bg-hover); }
-  .sil-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; font: var(--up-type-meta); }
-  .sv { word-break: break-all; }
-  .sil-form { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; align-items: center; }
-  .sil-form :global(input:nth-of-type(1)) { flex: 1; min-width: 160px; }
   .pill { display: inline-flex; align-items: center; gap: 6px; font: var(--up-type-code); padding: 4px 10px; border-radius: var(--up-radius-pill); background: var(--up-bg-hover); box-shadow: var(--up-ring-inset); }
   .pill.custom { background: var(--up-accent-tint); color: var(--up-accent-hover); }
   .pill button { background: none; border: none; cursor: pointer; color: inherit; font-size: 14px; line-height: 1; padding: 0; }

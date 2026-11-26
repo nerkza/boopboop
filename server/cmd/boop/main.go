@@ -17,15 +17,18 @@ import (
 	"github.com/chrisgreg/boop/server/internal/api"
 	"github.com/chrisgreg/boop/server/internal/apns"
 	"github.com/chrisgreg/boop/server/internal/auth"
+	"github.com/chrisgreg/boop/server/internal/broker"
 	"github.com/chrisgreg/boop/server/internal/config"
 	"github.com/chrisgreg/boop/server/internal/database"
 	"github.com/chrisgreg/boop/server/internal/delivery"
 	"github.com/chrisgreg/boop/server/internal/devices"
 	"github.com/chrisgreg/boop/server/internal/events"
 	"github.com/chrisgreg/boop/server/internal/pairing"
+	"github.com/chrisgreg/boop/server/internal/playconsole"
 	"github.com/chrisgreg/boop/server/internal/projects"
 	"github.com/chrisgreg/boop/server/internal/settings"
 	"github.com/chrisgreg/boop/server/internal/silences"
+	"github.com/chrisgreg/boop/server/internal/tagstyles"
 	"github.com/chrisgreg/boop/server/internal/web"
 )
 
@@ -90,22 +93,37 @@ func run() error {
 	}
 
 	evStore := events.New(db)
+	silStore := silences.New(db)
+	hub := broker.New(broker.DefaultMaxSubscribers)
+	play := playconsole.New(playconsole.Options{Config: cfg.PlayConsole, DB: db, Log: log})
+	if st, err := play.Status(ctx, cfg.BaseURL); err == nil {
+		log.Info("play.status", "service_account", st.ServiceAccountConfigured, "service_account_error", st.ServiceAccountError,
+			"rtdn_auth", st.RTDNAuthMode, "apps", st.AppsCount)
+	}
 	srv := &api.Server{
 		Config: cfg, DB: db, Log: log, Settings: st,
-		Projects: projects.New(db), Devices: devStore, Pairing: pairing.New(db, devStore), Events: evStore, Silences: silences.New(db),
+		Projects: projects.New(db), Devices: devStore, Pairing: pairing.New(db, devStore), Events: evStore, Silences: silStore,
 		Dispatcher: dispatcher, APNS: client, APNSError: apnsErr, Admin: admin, StartedAt: time.Now(), Web: web.Handler(),
+		TagStyles: tagstyles.New(db), Broker: hub, Play: play,
 	}
 
-	go retentionLoop(ctx, log, st, evStore, srv.Pairing, cfg.RetentionDays)
+	pollerDone := make(chan struct{})
+	go func() {
+		defer close(pollerDone)
+		srv.RunPlayPoller(ctx)
+	}()
+	go retentionLoop(ctx, log, st, evStore, srv.Pairing, silStore, dispatcher, cfg.RetentionDays)
 
 	httpServer := &http.Server{
-		Addr:              net.JoinHostPort("", strconv.Itoa(cfg.Port)),
+		Addr:              net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)),
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
+	// Live SSE streams never finish on their own; end them so Shutdown can return.
+	httpServer.RegisterOnShutdown(hub.Close)
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpServer.ListenAndServe() }()
 	log.Info("server.started", "port", cfg.Port, "database", cfg.DatabasePath, "version", api.Version)
@@ -122,12 +140,20 @@ func run() error {
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
 	stop()
+	// Let in-flight Play polls finish, including deleting any Play edit they
+	// opened, before the database closes.
+	<-pollerDone
+	play.Wait()
 	dispatcher.Wait()
 	return nil
 }
 
-// retentionLoop prunes old events once at start and then hourly.
-func retentionLoop(ctx context.Context, log *slog.Logger, st *settings.Store, ev *events.Store, pr *pairing.Store, def int) {
+// expiredSilenceGrace is how long expired silences stay listable (include_expired=true).
+const expiredSilenceGrace = 7 * 24 * time.Hour
+
+// retentionLoop prunes old events, long-expired silences and stale push
+// cooldowns once at start and then hourly.
+func retentionLoop(ctx context.Context, log *slog.Logger, st *settings.Store, ev *events.Store, pr *pairing.Store, sil *silences.Store, d *delivery.Dispatcher, def int) {
 	run := func() {
 		days, err := st.GetInt(ctx, settings.KeyRetentionDays, def)
 		if err != nil {
@@ -140,6 +166,12 @@ func retentionLoop(ctx context.Context, log *slog.Logger, st *settings.Store, ev
 			return
 		}
 		_ = pr.Cleanup(ctx)
+		if _, err := sil.PruneExpired(ctx, time.Now().Add(-expiredSilenceGrace)); err != nil {
+			log.Error("retention.silences_failed", "error", err.Error())
+		}
+		if err := d.PruneCooldowns(ctx, time.Now()); err != nil {
+			log.Error("retention.cooldowns_failed", "error", err.Error())
+		}
 		if n > 0 {
 			log.Info("retention.completed", "deleted", n, "retention_days", days)
 		}

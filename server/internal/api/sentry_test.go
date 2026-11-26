@@ -352,3 +352,26 @@ func TestSentryOversizedBody(t *testing.T) {
 		t.Fatalf("status = %d, want 413", r.status)
 	}
 }
+
+func TestSentryRetryIsDeduplicatedAndTagsExtracted(t *testing.T) {
+	e := newEnv(t)
+	_, key := e.createProject("Uini")
+	event := map[string]any{"event_id": "0123456789abcdef0123456789abcdef", "message": "boom", "level": "error", "tags": map[string]any{"env": "prod", "token": "secret"}}
+	for i := 0; i < 2; i++ {
+		if r := e.postSentry("/api/1/envelope/", key, nil, envelope("0123456789abcdef0123456789abcdef", event)); r.status != http.StatusOK {
+			t.Fatalf("post %d: %d %s", i, r.status, r.raw)
+		}
+	}
+	r := e.do("GET", "/api/v1/events", "", nil)
+	evs := r.body["events"].([]any)
+	if len(evs) != 1 {
+		t.Fatalf("stored %d events, want 1", len(evs))
+	}
+	tags := evs[0].(map[string]any)["tags"].(map[string]any)
+	if tags["env"] != "prod" || tags["token"] != "[REDACTED]" {
+		t.Errorf("tags = %v", tags)
+	}
+	if r := e.do("GET", "/api/v1/events?tag=env=prod", "", nil); len(r.body["events"].([]any)) != 1 {
+		t.Errorf("tag filter on sentry event: %s", r.raw)
+	}
+}

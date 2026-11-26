@@ -1,5 +1,11 @@
 <script lang="ts">
-  import { api, LEVELS, type Project, type ProjectCreated } from '../lib/api'
+  import { api, LEVELS, PUSH_SOUNDS, INTERRUPTION_LEVELS, MAX_COOLDOWN_SECONDS, type Project, type ProjectCreated, type ProjectPatch, type PushSound, type InterruptionLevel } from '../lib/api'
+  import { PROJECT_SWATCHES } from '../lib/colors'
+  import { projectAccent } from '../lib/inbox'
+  import { PROJECT_COOLDOWNS, cooldownLabel, projectCooldownMeta } from '../lib/mute'
+  import { SOUND_LABEL, INTERRUPTION_LABEL } from '../lib/levels'
+  import ColorField from '../lib/ui/ColorField.svelte'
+  import ChipInput from '../lib/ui/ChipInput.svelte'
   import { LEVEL_LABEL } from '../lib/levels'
   import { relative } from '../lib/format'
   import Card from '../lib/ui/Card.svelte'
@@ -53,7 +59,10 @@
     }
   }
 
-  async function patch(p: Project, patch: Partial<Project>) {
+  // Projects whose cooldown select shows the custom-seconds input.
+  let customCooldown = $state<Record<string, boolean>>({})
+
+  async function patch(p: Project, patch: ProjectPatch) {
     try {
       const updated = await api.updateProject(p.id, patch)
       projects = projects.map((x) => (x.id === p.id ? updated : x))
@@ -81,6 +90,30 @@
   }
 
   const levelOptions = LEVELS.map((l) => ({ value: l, label: LEVEL_LABEL[l] }))
+  const soundOptions = PUSH_SOUNDS.map((v) => ({ value: v, label: SOUND_LABEL[v] }))
+  const interruptionOptions = INTERRUPTION_LEVELS.map((v) => ({ value: v, label: INTERRUPTION_LABEL[v] }))
+  function cooldownOptions(p: Project) {
+    const opts = PROJECT_COOLDOWNS.map((c) => ({ value: String(c.value), label: c.label }))
+    if (!PROJECT_COOLDOWNS.some((c) => c.value === p.cooldown_seconds)) opts.push({ value: String(p.cooldown_seconds), label: cooldownLabel(p.cooldown_seconds) })
+    opts.push({ value: 'custom', label: 'Custom…' })
+    return opts
+  }
+  function setCooldown(p: Project, v: string) {
+    if (v === 'custom') {
+      customCooldown = { ...customCooldown, [p.id]: true }
+      return
+    }
+    customCooldown = { ...customCooldown, [p.id]: false }
+    patch(p, { cooldown_seconds: Number(v) })
+  }
+  function setCustomCooldown(p: Project, raw: string) {
+    const n = Math.round(Number(raw))
+    if (!Number.isFinite(n) || n < 1 || n > MAX_COOLDOWN_SECONDS) {
+      error = `Cooldown must be between 1 and ${MAX_COOLDOWN_SECONDS} seconds.`
+      return
+    }
+    patch(p, { cooldown_seconds: n })
+  }
   const origin = typeof location !== 'undefined' ? location.origin : 'https://boop.example.com'
 </script>
 
@@ -128,11 +161,15 @@
   {#each projects as p (p.id)}
     <div animate:reorder in:soft>
     <Card compact>
-      <div class="phead">
+      <div class="phead" style="--accent: {projectAccent(p.color, p.icon)}">
+        <span class="accent" aria-hidden="true"></span>
         <ProjectIcon icon={p.icon} size={20} />
         <div class="ptext">
           <div class="pname"><span class="n">{p.name}</span><span class="mono muted caption">{p.slug}</span></div>
-          <div class="pmeta muted caption">{p.notify ? `notify ≥ ${LEVEL_LABEL[p.min_level].toLowerCase()}` : 'notifications off'} · created {relative(p.created_at)}</div>
+          <div class="pmeta muted caption">{p.notify ? `notify ≥ ${LEVEL_LABEL[p.min_level].toLowerCase()}` : 'notifications off'}{p.push_sound && p.push_sound !== 'default' ? ` · ${SOUND_LABEL[p.push_sound].toLowerCase()}` : ''}{projectCooldownMeta(p.cooldown_seconds)} · created {relative(p.created_at)}</div>
+          {#if p.tags?.length}
+            <div class="ptags">{#each p.tags as t (t)}<span class="ptag mono">{t}</span>{/each}</div>
+          {/if}
         </div>
         <Button variant="ghost" size="sm" onclick={() => (editing = editing === p.id ? null : p.id)}>{editing === p.id ? 'Close' : 'Settings'}</Button>
       </div>
@@ -145,11 +182,34 @@
           <SettingRow label="Icon" hint="An abstract shape from the palette, shown next to the project name in the inbox and on your phone.">
             <IconPicker value={p.icon} onchange={(v) => patch(p, { icon: v })} />
           </SettingRow>
+          <SettingRow label="Colour" hint="Accent for the inbox stripe and project badge. Clear to use the icon colour.">
+            <ColorField label="Project colour" value={p.color ?? ''} swatches={PROJECT_SWATCHES} onchange={(v) => patch(p, { color: v })} />
+          </SettingRow>
+          <SettingRow label="Labels" hint="Labels on the project itself, shown in this list. They are not added to events. Press Enter to add.">
+            <ChipInput label="Project labels" values={p.tags ?? []} placeholder="e.g. production" maxLength={40} onchange={(v) => patch(p, { tags: v })} />
+          </SettingRow>
           <SettingRow label="Push notifications" hint="Turn off to store events without notifying your phone.">
             <Switch checked={p.notify} onchange={(v) => patch(p, { notify: v })} label="Push notifications" />
           </SettingRow>
           <SettingRow label="Minimum level" hint="Only events at or above this level trigger a push.">
             <Select value={p.min_level} options={levelOptions} onchange={(e) => patch(p, { min_level: (e.currentTarget as HTMLSelectElement).value as Project['min_level'] })} style="width: 150px" />
+          </SettingRow>
+          <SettingRow label="Push sound" hint="Sound on the phone for this project's pushes. Default follows the per-level setting.">
+            <Select value={p.push_sound || 'default'} options={soundOptions} onchange={(e) => patch(p, { push_sound: (e.currentTarget as HTMLSelectElement).value as PushSound })} style="width: 150px" aria-label="Push sound" />
+          </SettingRow>
+          <SettingRow label="Interruption level" hint="How strongly iOS presents the push. Time-sensitive can break through Focus.">
+            <Select value={p.interruption_level || 'auto'} options={interruptionOptions} onchange={(e) => patch(p, { interruption_level: (e.currentTarget as HTMLSelectElement).value as InterruptionLevel })} style="width: 150px" aria-label="Interruption level" />
+          </SettingRow>
+          <SettingRow label="Push cooldown" hint="After a push, repeats of the same fingerprint stay quiet for this long. Off ignores the global default for this project. A critical event always pushes once.">
+            <div class="cd">
+              <Select value={customCooldown[p.id] ? 'custom' : String(p.cooldown_seconds)} options={cooldownOptions(p)} onchange={(e) => setCooldown(p, (e.currentTarget as HTMLSelectElement).value)} style="width: 170px" aria-label="Push cooldown" />
+              {#if customCooldown[p.id]}
+                <span class="row" in:pop>
+                  <Input type="number" min="1" max={MAX_COOLDOWN_SECONDS} value={String(Math.max(1, p.cooldown_seconds))} style="width: 100px" aria-label="Cooldown in seconds" onchange={(e) => setCustomCooldown(p, (e.currentTarget as HTMLInputElement).value)} />
+                  <span class="muted caption">seconds</span>
+                </span>
+              {/if}
+            </div>
           </SettingRow>
           <SettingRow label="API key" hint="Rotating immediately invalidates the current key.">
             <Button variant="secondary" size="sm" onclick={() => rotate(p)}>Rotate key</Button>
@@ -176,7 +236,12 @@
   .actions { display: flex; justify-content: flex-end; margin-top: var(--up-space-4); }
   .new { display: flex; gap: var(--up-space-3); align-items: center; }
   .new :global(input:first-child) { flex: 1; }
-  .phead { display: flex; align-items: center; gap: 12px; }
+  .phead { display: flex; align-items: center; gap: 12px; position: relative; padding-left: 10px; }
+  .accent { position: absolute; left: -4px; top: 2px; bottom: 2px; width: 4px; border-radius: 2px; background: var(--accent); }
+  .ptags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .ptag { font: var(--up-type-caption); font-family: var(--up-font-mono); padding: 0 7px; border-radius: var(--up-radius-pill); background: var(--up-bg-hover); color: var(--up-text-secondary); box-shadow: var(--up-ring-inset); }
+  .cd { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+  @media (max-width: 520px) { .cd { align-items: flex-start; } }
   .ptext { flex: 1; min-width: 0; }
   .pname { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
   .n { font: var(--up-type-row-title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

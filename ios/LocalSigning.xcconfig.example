@@ -1,0 +1,4 @@
+// Private signing for command-line builds. Copy to LocalSigning.xcconfig (gitignored), set your team,
+// then build with:  xcodebuild -xcconfig LocalSigning.xcconfig -scheme Boop ...
+// The committed project keeps DEVELOPMENT_TEAM empty and the com.example.Boop bundle id.
+DEVELOPMENT_TEAM = ABCDE12345

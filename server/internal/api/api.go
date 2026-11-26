@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/chrisgreg/boop/server/internal/apns"
 	"github.com/chrisgreg/boop/server/internal/auth"
+	"github.com/chrisgreg/boop/server/internal/broker"
 	"github.com/chrisgreg/boop/server/internal/config"
 	"github.com/chrisgreg/boop/server/internal/delivery"
 	"github.com/chrisgreg/boop/server/internal/devices"
@@ -23,9 +25,11 @@ import (
 	"github.com/chrisgreg/boop/server/internal/events/redact"
 	"github.com/chrisgreg/boop/server/internal/mcp"
 	"github.com/chrisgreg/boop/server/internal/pairing"
+	"github.com/chrisgreg/boop/server/internal/playconsole"
 	"github.com/chrisgreg/boop/server/internal/projects"
 	"github.com/chrisgreg/boop/server/internal/settings"
 	"github.com/chrisgreg/boop/server/internal/silences"
+	"github.com/chrisgreg/boop/server/internal/tagstyles"
 )
 
 // Version is the server version, overridden at build time via -ldflags.
@@ -48,10 +52,39 @@ type Server struct {
 	Admin      *auth.Admin  // web UI / admin API login; open when not enabled
 	StartedAt  time.Time
 	Web        http.Handler
+
+	TagStyles *tagstyles.Store // defaults to tagstyles.New(DB)
+	Broker    *broker.Broker   // live SSE fan-out; defaults to broker.New(64)
+	// Play is the Google Play Console integration; defaults to a dormant one
+	// built from Config.PlayConsole.
+	Play *playconsole.Service
+	// Clock returns the current time; nil means time.Now (tests override it).
+	Clock func() time.Time
+	// SSEKeepalive is the comment interval on /events/stream (default 25s).
+	SSEKeepalive time.Duration
+	// SSEWriteTimeout bounds each frame write + flush on /events/stream
+	// (default 10s). A client that stops reading is dropped after it.
+	SSEWriteTimeout time.Duration
+}
+
+func (s *Server) now() time.Time {
+	if s.Clock != nil {
+		return s.Clock()
+	}
+	return time.Now()
 }
 
 // Handler builds the router.
 func (s *Server) Handler() http.Handler {
+	if s.TagStyles == nil {
+		s.TagStyles = tagstyles.New(s.DB)
+	}
+	if s.Broker == nil {
+		s.Broker = broker.New(broker.DefaultMaxSubscribers)
+	}
+	if s.Play == nil {
+		s.Play = playconsole.New(playconsole.Options{Config: s.Config.PlayConsole, DB: s.DB, Log: s.Log})
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 
@@ -72,6 +105,27 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/events", s.readerAuth(s.listEvents))
 	mux.Handle("GET /api/v1/events/{id}", s.readerAuth(s.getEvent))
 	mux.Handle("GET /api/v1/events/{id}/deliveries", s.readerAuth(s.eventDeliveries))
+	mux.Handle("GET /api/v1/events/stream", s.readerAuth(s.eventStream))
+	mux.Handle("GET /api/v1/events/unread-count", s.readerAuth(s.unreadCount))
+	mux.Handle("POST /api/v1/events/read-all", s.readerAuth(s.readAll))
+	mux.Handle("POST /api/v1/events/{id}/read", s.readerAuth(s.markRead))
+	mux.Handle("POST /api/v1/events/{id}/unread", s.readerAuth(s.markUnread))
+
+	// User-level management shared by the web UI and a paired phone.
+	mux.Handle("GET /api/v1/projects", s.readerAuth(s.listProjects))
+	mux.Handle("GET /api/v1/projects/{id}", s.readerAuth(s.getProject))
+	mux.Handle("PATCH /api/v1/projects/{id}", s.readerAuth(s.updateProject))
+	mux.Handle("POST /api/v1/events/{id}/unsilence", s.readerAuth(s.unsilenceEvent))
+	mux.Handle("GET /api/v1/silences/{id}", s.readerAuth(s.getSilence))
+	mux.Handle("GET /api/v1/silences", s.readerAuth(s.listSilences))
+	mux.Handle("POST /api/v1/silences", s.readerAuth(s.createSilence))
+	mux.Handle("DELETE /api/v1/silences/{id}", s.readerAuth(s.deleteSilence))
+	mux.Handle("GET /api/v1/preferences", s.readerAuth(s.getPreferences))
+	mux.Handle("PATCH /api/v1/preferences", s.readerAuth(s.updatePreferences))
+	mux.Handle("GET /api/v1/tag-styles", s.readerAuth(s.listTagStyles))
+	mux.Handle("PUT /api/v1/tag-styles", s.readerAuth(s.upsertTagStyle))
+	mux.Handle("DELETE /api/v1/tag-styles/{id}", s.readerAuth(s.deleteTagStyle))
+	mux.Handle("GET /api/v1/tags", s.readerAuth(s.listTags))
 
 	// Devices: the paired phone manages itself; the web UI lists/removes.
 	mux.Handle("POST /api/v1/devices", s.deviceAuth(s.registerDevice))
@@ -86,22 +140,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/pairing/exchange", s.exchangePairing)
 
 	// Admin.
-	mux.Handle("GET /api/v1/projects", s.adminAuth(s.listProjects))
 	mux.HandleFunc("GET /api/v1/projects/icons", s.projectIcons)
 	mux.Handle("POST /api/v1/projects", s.adminAuth(s.createProject))
-	mux.Handle("GET /api/v1/projects/{id}", s.adminAuth(s.getProject))
-	mux.Handle("PATCH /api/v1/projects/{id}", s.adminAuth(s.updateProject))
 	mux.Handle("DELETE /api/v1/projects/{id}", s.adminAuth(s.deleteProject))
 	mux.Handle("POST /api/v1/projects/{id}/rotate-key", s.adminAuth(s.rotateProjectKey))
-	mux.Handle("POST /api/v1/events/{id}/unsilence", s.adminAuth(s.unsilenceEvent))
-	mux.Handle("GET /api/v1/silences/{id}", s.adminAuth(s.getSilence))
-	mux.Handle("GET /api/v1/silences", s.adminAuth(s.listSilences))
-	mux.Handle("POST /api/v1/silences", s.adminAuth(s.createSilence))
-	mux.Handle("DELETE /api/v1/silences/{id}", s.adminAuth(s.deleteSilence))
 	mux.Handle("GET /api/v1/status", s.adminAuth(s.status))
 	mux.Handle("GET /api/v1/settings", s.adminAuth(s.getSettings))
 	mux.Handle("PATCH /api/v1/settings", s.adminAuth(s.updateSettings))
 	mux.Handle("POST /api/v1/test", s.adminAuth(s.testNotification))
+
+	// Google Play Console integration.
+	s.playRoutes(mux)
 
 	// MCP (read-only) for AI agents: Streamable HTTP at /mcp.
 	mux.Handle("/mcp", s.mcpAuth(mcp.Handler(mcp.NewServer(mcp.Stores{Projects: s.Projects, Events: s.Events}, Version), s.Log)))
@@ -144,6 +193,9 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.status = code
 	w.ResponseWriter.WriteHeader(code)
 }
+
+// Unwrap lets http.ResponseController reach the real writer (Flush, deadlines).
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // projectAuth requires a project API key.
 func (s *Server) projectAuth(next http.HandlerFunc) http.Handler {
@@ -343,6 +395,9 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	if len(strings.TrimSpace(string(b))) == 0 {
+		if optionalBody(r) {
+			return true
+		}
 		writeError(w, http.StatusBadRequest, "invalid_json", "request body must be a JSON object")
 		return false
 	}
@@ -353,12 +408,27 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+type optionalBodyKey struct{}
+
+// withOptionalBody marks r so readJSON accepts an empty body (leaving v zero).
+func withOptionalBody(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), optionalBodyKey{}, true))
+}
+
+func optionalBody(r *http.Request) bool {
+	v, _ := r.Context().Value(optionalBodyKey{}).(bool)
+	return v
+}
+
 // fail maps domain errors to HTTP responses.
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, projects.ErrNotFound), errors.Is(err, events.ErrNotFound), errors.Is(err, devices.ErrNotFound), errors.Is(err, pairing.ErrNotFound), errors.Is(err, silences.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, projects.ErrInvalid), errors.Is(err, events.ErrInvalid), errors.Is(err, devices.ErrInvalid), errors.Is(err, silences.ErrInvalid):
+	case errors.Is(err, tagstyles.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, projects.ErrInvalid), errors.Is(err, events.ErrInvalid), errors.Is(err, devices.ErrInvalid), errors.Is(err, silences.ErrInvalid),
+		errors.Is(err, settings.ErrInvalid), errors.Is(err, tagstyles.ErrInvalid):
 		writeError(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 	case errors.Is(err, pairing.ErrInvalidToken):
 		writeError(w, http.StatusUnauthorized, "invalid_pairing_token", err.Error())
@@ -482,6 +552,8 @@ type settingsResponse struct {
 	MCPEnabled     bool     `json:"mcp_enabled"`
 	// MCPTokenSet reports whether BOOP_MCP_TOKEN is configured (never the token itself).
 	MCPTokenSet bool `json:"mcp_token_set"`
+	// The user preferences (also on /api/v1/preferences) are included for the web UI.
+	settings.Preferences
 }
 
 type settingsInput struct {
@@ -489,6 +561,7 @@ type settingsInput struct {
 	RedactKeys     *[]string `json:"redact_keys"`
 	SetupCompleted *bool     `json:"setup_completed"`
 	MCPEnabled     *bool     `json:"mcp_enabled"`
+	settings.PreferencesInput
 }
 
 // mcpEnabled reads the MCP switch; it defaults to on.
@@ -514,7 +587,10 @@ func (s *Server) readSettings(ctx context.Context) (settingsResponse, error) {
 		return out, err
 	}
 	out.MCPTokenSet = s.Config.MCPToken != ""
-	out.MCPEnabled, err = s.mcpEnabled(ctx)
+	if out.MCPEnabled, err = s.mcpEnabled(ctx); err != nil {
+		return out, err
+	}
+	out.Preferences, err = s.Settings.Preferences(ctx)
 	return out, err
 }
 
@@ -533,6 +609,11 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	// Validate preferences before writing anything so a bad value is not a partial update.
+	if _, err := settings.NormalizePreferences(in.PreferencesInput); err != nil {
+		s.fail(w, err)
+		return
+	}
 	if in.RetentionDays != nil {
 		if *in.RetentionDays < 0 || *in.RetentionDays > 3650 {
 			writeError(w, http.StatusUnprocessableEntity, "invalid", "retention_days must be between 0 (unlimited) and 3650")
@@ -572,6 +653,14 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		s.Log.Info("settings.mcp", "enabled", *in.MCPEnabled)
 	}
+	if !in.PreferencesInput.Empty() {
+		prefs, err := s.Settings.UpdatePreferences(ctx, in.PreferencesInput)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		s.Broker.Publish(broker.PreferencesChanged, prefs)
+	}
 	out, err := s.readSettings(ctx)
 	if err != nil {
 		s.fail(w, err)
@@ -582,28 +671,124 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 
 // ---- events ----
 
+// eventCreated is the ingestion response: the stored event plus whether it
+// was a repeat of an earlier de-duplication key.
+type eventCreated struct {
+	events.Event
+	Deduplicated bool `json:"deduplicated"`
+}
+
+// IdempotencyKeyHeader opts a native event into de-duplication.
+const IdempotencyKeyHeader = "Idempotency-Key"
+
+// createEventRequest is the native ingestion body: the event plus the
+// optional "dedupe" switch.
+type createEventRequest struct {
+	events.Input
+	// Dedupe makes a repeated external_id (or Idempotency-Key) return the
+	// stored event instead of a new one. Off by default: v1.3 senders may
+	// reuse external_id as a reference and expect a new event every time.
+	Dedupe bool `json:"dedupe"`
+}
+
+// nativeDedupeKey returns the de-duplication key a native request asked for,
+// "" when it did not opt in. The Idempotency-Key header wins over external_id.
+func nativeDedupeKey(r *http.Request, req createEventRequest) (string, error) {
+	if k := strings.TrimSpace(r.Header.Get(IdempotencyKeyHeader)); k != "" {
+		if len(k) > 200 {
+			return "", fmt.Errorf("%w: %s must be 200 characters or fewer", events.ErrInvalid, IdempotencyKeyHeader)
+		}
+		return "idem:" + k, nil
+	}
+	if !req.Dedupe {
+		return "", nil
+	}
+	ext := strings.TrimSpace(req.ExternalID)
+	if ext == "" {
+		return "", fmt.Errorf("%w: dedupe needs an external_id or an %s header", events.ErrInvalid, IdempotencyKeyHeader)
+	}
+	return "ext:" + ext, nil
+}
+
 func (s *Server) createEvent(w http.ResponseWriter, r *http.Request) {
 	p := r.Context().Value(ctxProject).(projects.Project)
-	var in events.Input
-	if !readJSON(w, r, &in) {
+	var req createEventRequest
+	if !readJSON(w, r, &req) {
 		return
 	}
-	e, err := s.Events.Create(r.Context(), p.ID, in, s.redactor(r.Context()))
+	key, err := nativeDedupeKey(r, req)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.Log.Info("event.created", "event_id", e.ID, "project_id", p.ID, "event_level", e.Level)
-	if silenced := s.applySilence(r.Context(), &e); !silenced {
-		s.Dispatcher.Enqueue(e, p)
+	in := req.Input
+	in.DedupeKey = key
+	e, dup, err := s.ingest(r.Context(), p, in, "api")
+	if err != nil {
+		s.fail(w, err)
+		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"id": e.ID, "created_at": e.CreatedAt})
+	status := http.StatusCreated
+	if dup {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, eventCreated{Event: e, Deduplicated: dup})
+}
+
+// ingest stores an event and pushes it unless something suppresses it. A
+// repeated de-duplication key returns the stored event with dup set and does
+// nothing else.
+//
+// Suppression order: silence rule, project notify/min_level, quiet hours,
+// fingerprint cooldown. The reason is recorded on the event. Everything after
+// the insert commits ignores ctx cancellation, and the push itself runs on the
+// dispatcher worker: the event is stored with delivery_pending = 1, so even a
+// restart before the push resumes it on the next start.
+func (s *Server) ingest(ctx context.Context, p projects.Project, in events.Input, via string) (events.Event, bool, error) {
+	e, dup, err := s.Events.CreateOrGet(ctx, p.ID, in, s.redactor(ctx))
+	if err != nil {
+		return e, false, err
+	}
+	if dup {
+		s.Log.Info("event.deduplicated", "event_id", e.ID, "project_id", p.ID, "external_id", e.ExternalID, "via", via)
+		if e.DeliveryPending {
+			dctx := context.WithoutCancel(ctx)
+			e = s.Dispatcher.Dispatch(dctx, e, p, s.now())
+		}
+		return e, true, nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	s.Log.Info("event.created", "event_id", e.ID, "project_id", p.ID, "event_level", e.Level, "via", via)
+	e = s.Dispatcher.Dispatch(ctx, e, p, s.now())
+	s.publishEvent(ctx, broker.EventCreated, e)
+	return e, false, nil
+}
+
+// publishEvent broadcasts an event change with the current unread total.
+func (s *Server) publishEvent(ctx context.Context, typ string, e events.Event) {
+	n, _, err := s.Events.UnreadCount(ctx)
+	if err != nil {
+		s.Log.Error("events.unread_count_failed", "error", err.Error())
+	}
+	s.Broker.Publish(typ, map[string]any{"event": e, "unread_count": n})
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := events.Filter{ProjectID: q.Get("project"), Level: q.Get("level"), Source: q.Get("source"), Fingerprint: q.Get("fingerprint"), Before: q.Get("before"),
-		Since: q.Get("since"), Until: q.Get("until"), Grouped: q.Get("grouped") == "true" || q.Get("grouped") == "1"}
+		Since: q.Get("since"), Until: q.Get("until"), Grouped: q.Get("grouped") == "true" || q.Get("grouped") == "1",
+		Query: q.Get("q"), Type: q.Get("type")}
+	for _, t := range q["tag"] {
+		if k, _, _ := strings.Cut(t, "="); strings.TrimSpace(k) == "" {
+			writeError(w, http.StatusUnprocessableEntity, "invalid", "tag must be key or key=value")
+			return
+		}
+		f.Tags = append(f.Tags, t)
+	}
+	if v := q.Get("unread"); v != "" {
+		b := v == "true" || v == "1"
+		f.Unread = &b
+	}
 	if f.Level != "" && !levels.Valid(f.Level) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid", "level must be one of "+strings.Join(levels.All, ", "))
 		return
@@ -622,6 +807,10 @@ func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := s.Events.List(r.Context(), f)
 	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if page.UnreadCount, _, err = s.Events.UnreadCount(r.Context()); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -650,22 +839,9 @@ func (s *Server) eventDeliveries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deliveries": d})
 }
 
-// applySilence marks e as silenced when a rule matches and reports whether it did.
-func (s *Server) applySilence(ctx context.Context, e *events.Event) bool {
-	rule, err := s.Silences.Match(ctx, e.ProjectID, e.Fingerprint, e.Title, e.Source)
-	if err != nil {
-		s.Log.Error("silence.match_failed", "error", err.Error())
-		return false
-	}
-	if rule == nil {
-		return false
-	}
-	if err := s.Events.SetSilence(ctx, e.ID, rule.ID); err != nil {
-		s.Log.Error("silence.record_failed", "error", err.Error())
-	}
-	e.SilenceID, e.Silenced = rule.ID, true
-	s.Log.Info("event.silenced", "event_id", e.ID, "silence_id", rule.ID)
-	return true
+// applySilence marks e as silenced when an active rule matches and reports whether it did.
+func (s *Server) applySilence(ctx context.Context, e *events.Event, now time.Time) bool {
+	return s.Dispatcher.ApplySilence(ctx, e, now)
 }
 
 // ---- silences ----
@@ -692,6 +868,10 @@ func (s *Server) unsilenceEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.SilenceID, e.Silenced = "", false
+	if e.SuppressedReason == events.SuppressedSilence {
+		e.SuppressedReason = ""
+	}
+	s.publishEvent(ctx, broker.EventUpdated, e)
 	dl := s.Dispatcher.Deliver(ctx, e, p)
 	if dl == nil {
 		dl = []delivery.Delivery{}
@@ -710,7 +890,8 @@ func (s *Server) getSilence(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listSilences(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Silences.List(r.Context())
+	q := r.URL.Query().Get("include_expired")
+	list, err := s.Silences.ListAt(r.Context(), q == "true" || q == "1", s.now())
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -720,7 +901,7 @@ func (s *Server) listSilences(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"silences": list, "fields": silences.Fields, "silenced_events": n})
+	writeJSON(w, http.StatusOK, map[string]any{"silences": list, "fields": silences.Fields, "match_modes": silences.MatchModes, "silenced_events": n})
 }
 
 func (s *Server) createSilence(w http.ResponseWriter, r *http.Request) {
@@ -728,12 +909,13 @@ func (s *Server) createSilence(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	sil, err := s.Silences.Create(r.Context(), in)
+	sil, err := s.Silences.CreateAt(r.Context(), in, s.now())
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.Log.Info("silence.created", "silence_id", sil.ID, "field", sil.Field)
+	s.Log.Info("silence.created", "silence_id", sil.ID, "field", sil.Field, "expires_at", sil.ExpiresAt)
+	s.Broker.Publish(broker.SilenceChanged, map[string]any{"action": "created", "silence": sil})
 	writeJSON(w, http.StatusCreated, sil)
 }
 
@@ -743,6 +925,7 @@ func (s *Server) deleteSilence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("silence.deleted", "silence_id", r.PathValue("id"))
+	s.Broker.Publish(broker.SilenceChanged, map[string]any{"action": "deleted", "id": r.PathValue("id")})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -777,6 +960,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("project.created", "project_id", p.ID, "slug", p.Slug)
+	s.Broker.Publish(broker.ProjectChanged, map[string]any{"action": "created", "project": p})
 	writeJSON(w, http.StatusCreated, projectCreated{Project: p, APIKey: key})
 }
 
@@ -799,6 +983,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	s.Broker.Publish(broker.ProjectChanged, map[string]any{"action": "updated", "project": p})
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -808,6 +993,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("project.deleted", "project_id", r.PathValue("id"))
+	s.Broker.Publish(broker.ProjectChanged, map[string]any{"action": "deleted", "id": r.PathValue("id")})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -961,13 +1147,225 @@ func (s *Server) testNotification(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	// Stored with delivery_pending = 1: finish the push even if the client goes away.
+	ctx = context.WithoutCancel(ctx)
 	s.Log.Info("event.created", "event_id", e.ID, "project_id", p.ID, "event_level", e.Level, "test", true)
 	var dl []delivery.Delivery
-	if !s.applySilence(ctx, &e) {
+	if !s.applySilence(ctx, &e, s.now()) {
 		dl = s.Dispatcher.Deliver(ctx, e, p)
 	}
+	s.publishEvent(ctx, broker.EventCreated, e)
 	if dl == nil {
 		dl = []delivery.Delivery{}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"event": e, "deliveries": dl, "apns_configured": s.APNS != nil})
+}
+
+// ---- read state ----
+
+func (s *Server) markRead(w http.ResponseWriter, r *http.Request) {
+	e, err := s.Events.MarkRead(r.Context(), r.PathValue("id"), s.now())
+	s.readStateResponse(w, r, e, err)
+}
+
+func (s *Server) markUnread(w http.ResponseWriter, r *http.Request) {
+	e, err := s.Events.MarkUnread(r.Context(), r.PathValue("id"))
+	s.readStateResponse(w, r, e, err)
+}
+
+func (s *Server) readStateResponse(w http.ResponseWriter, r *http.Request, e events.Event, err error) {
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	n, _, err := s.Events.UnreadCount(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.Broker.Publish(broker.EventUpdated, map[string]any{"event": e, "unread_count": n})
+	writeJSON(w, http.StatusOK, map[string]any{"event": e, "unread_count": n})
+}
+
+func (s *Server) readAll(w http.ResponseWriter, r *http.Request) {
+	var f events.ReadAllFilter
+	if !readJSON(w, withOptionalBody(r), &f) {
+		return
+	}
+	updated, err := s.Events.ReadAll(r.Context(), f, s.now())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	n, _, err := s.Events.UnreadCount(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := map[string]any{"updated": updated, "unread_count": n}
+	s.Broker.Publish(broker.EventsReadAll, out)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) unreadCount(w http.ResponseWriter, r *http.Request) {
+	n, by, err := s.Events.UnreadCount(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"unread_count": n, "by_project": by})
+}
+
+// ---- preferences ----
+
+func (s *Server) getPreferences(w http.ResponseWriter, r *http.Request) {
+	p, err := s.Settings.Preferences(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) updatePreferences(w http.ResponseWriter, r *http.Request) {
+	var in settings.PreferencesInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	p, err := s.Settings.UpdatePreferences(r.Context(), in)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.Log.Info("preferences.updated", "quiet_hours", p.QuietHours.Enabled, "default_cooldown_seconds", p.DefaultCooldownSeconds)
+	s.Broker.Publish(broker.PreferencesChanged, p)
+	writeJSON(w, http.StatusOK, p)
+}
+
+// ---- tags & tag styles ----
+
+// Bounds for GET /api/v1/tags.
+const (
+	tagScanEvents = 500
+	tagMaxPairs   = 200
+)
+
+func (s *Server) listTags(w http.ResponseWriter, r *http.Request) {
+	tags, err := s.Events.RecentTags(r.Context(), tagScanEvents, tagMaxPairs)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})
+}
+
+func (s *Server) listTagStyles(w http.ResponseWriter, r *http.Request) {
+	list, err := s.TagStyles.List(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tag_styles": list})
+}
+
+func (s *Server) upsertTagStyle(w http.ResponseWriter, r *http.Request) {
+	var in tagstyles.Input
+	if !readJSON(w, r, &in) {
+		return
+	}
+	st, created, err := s.TagStyles.Upsert(r.Context(), in)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, st)
+}
+
+func (s *Server) deleteTagStyle(w http.ResponseWriter, r *http.Request) {
+	if err := s.TagStyles.Delete(r.Context(), r.PathValue("id")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- live stream ----
+
+// eventStream is a Server-Sent Events feed of changes (see package broker for
+// the message types). Each message is "id: n / event: <type> / data: <json>".
+func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
+	ch, cancel, ok := s.Broker.Subscribe()
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "too_many_streams", "too many live streams are open; try again later")
+		return
+	}
+	defer cancel()
+	rc := http.NewResponseController(w)
+	// The server's ReadTimeout would otherwise cut a long-lived stream. The
+	// write deadline is not cleared for good: every frame gets its own, so a
+	// stalled client cannot hold a goroutine and a broker slot forever.
+	_ = rc.SetReadDeadline(time.Time{})
+	writeTimeout := s.SSEWriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = 10 * time.Second
+	}
+	frame := func(write func() error) bool {
+		if err := rc.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+			return false
+		}
+		if err := write(); err != nil {
+			return false
+		}
+		if err := rc.Flush(); err != nil {
+			return false
+		}
+		// Clear the deadline while idle between frames; otherwise an expired
+		// deadline from the previous frame kills the next keepalive write.
+		return rc.SetWriteDeadline(time.Time{}) == nil
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	if !frame(func() error {
+		w.WriteHeader(http.StatusOK)
+		_, err := io.WriteString(w, "retry: 5000\n: connected\n\n")
+		return err
+	}) {
+		return
+	}
+	interval := s.SSEKeepalive
+	if interval <= 0 {
+		interval = 25 * time.Second
+	}
+	keepalive := time.NewTicker(interval)
+	defer keepalive.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case m, open := <-ch:
+			if !open {
+				return // broker closed (shutdown)
+			}
+			if !frame(func() error {
+				_, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", m.ID, m.Type, m.Data)
+				return err
+			}) {
+				return
+			}
+		case <-keepalive.C:
+			if !frame(func() error {
+				_, err := io.WriteString(w, ": keepalive\n\n")
+				return err
+			}) {
+				return
+			}
+		}
+	}
 }

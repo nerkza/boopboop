@@ -10,6 +10,7 @@ import (
 
 // Config is the full server configuration.
 type Config struct {
+	Host          string
 	Port          int
 	BaseURL       string
 	DatabasePath  string
@@ -28,6 +29,58 @@ type Config struct {
 	MCPToken string
 
 	APNS APNS
+
+	// PlayConsole configures the optional Google Play Console integration.
+	PlayConsole PlayConsole
+}
+
+// PlayConsole holds the Google Play Console integration settings. Every value
+// is optional: without a service account the poller and API enrichment stay
+// dormant, and without OIDC or token settings the RTDN webhook refuses posts.
+// Credentials live only in the environment, never in the database.
+type PlayConsole struct {
+	// ServiceAccountJSON is the key JSON, raw or base64 (BOOP_PLAY_SERVICE_ACCOUNT_JSON).
+	ServiceAccountJSON string
+	// ServiceAccountPath is a key file on disk (BOOP_PLAY_SERVICE_ACCOUNT_PATH); it wins over ServiceAccountJSON.
+	ServiceAccountPath string
+	// RTDNAudience is the expected OIDC "aud" of Pub/Sub push tokens.
+	RTDNAudience string
+	// RTDNServiceAccount is the expected OIDC "email" of the Pub/Sub push invoker.
+	RTDNServiceAccount string
+	// RTDNToken is an optional shared secret accepted in the X-Boop-Play-Token
+	// header only (never as a query parameter, which proxies log).
+	RTDNToken string
+	// GCSBucket is the default Play Console export bucket (pubsite_prod_rev_...).
+	GCSBucket string
+}
+
+// ServiceAccountConfigured reports whether a service account key was supplied.
+func (p PlayConsole) ServiceAccountConfigured() bool {
+	return p.ServiceAccountJSON != "" || p.ServiceAccountPath != ""
+}
+
+// RTDN authentication modes.
+const (
+	RTDNAuthOIDC         = "oidc"
+	RTDNAuthToken        = "token"
+	RTDNAuthUnconfigured = "unconfigured"
+)
+
+// OIDCConfigured reports whether Pub/Sub OIDC push authentication can be verified.
+func (p PlayConsole) OIDCConfigured() bool {
+	return p.RTDNServiceAccount != "" && p.RTDNAudience != ""
+}
+
+// RTDNAuthMode is the preferred webhook authentication mode.
+func (p PlayConsole) RTDNAuthMode() string {
+	switch {
+	case p.OIDCConfigured():
+		return RTDNAuthOIDC
+	case p.RTDNToken != "":
+		return RTDNAuthToken
+	default:
+		return RTDNAuthUnconfigured
+	}
 }
 
 // APNS holds Apple Push Notification service credentials.
@@ -66,6 +119,7 @@ func (a APNS) Missing() []string {
 // Load reads configuration from the environment, applying defaults.
 func Load() (Config, error) {
 	c := Config{
+		Host:          strings.TrimSpace(env("BOOP_HOST", "")),
 		Port:          8080,
 		BaseURL:       env("BOOP_BASE_URL", ""),
 		DatabasePath:  env("BOOP_DATABASE_PATH", "/data/boop.db"),
@@ -81,6 +135,14 @@ func Load() (Config, error) {
 			PrivateKeyPath: env("APNS_PRIVATE_KEY_PATH", ""),
 			PrivateKey:     env("APNS_PRIVATE_KEY", ""),
 			Environment:    env("APNS_ENVIRONMENT", "production"),
+		},
+		PlayConsole: PlayConsole{
+			ServiceAccountJSON: strings.TrimSpace(env("BOOP_PLAY_SERVICE_ACCOUNT_JSON", "")),
+			ServiceAccountPath: strings.TrimSpace(env("BOOP_PLAY_SERVICE_ACCOUNT_PATH", "")),
+			RTDNAudience:       strings.TrimSpace(env("BOOP_PLAY_RTDN_AUDIENCE", "")),
+			RTDNServiceAccount: strings.TrimSpace(env("BOOP_PLAY_RTDN_SERVICE_ACCOUNT", "")),
+			RTDNToken:          strings.TrimSpace(env("BOOP_PLAY_RTDN_TOKEN", "")),
+			GCSBucket:          strings.TrimSpace(env("BOOP_PLAY_GCS_BUCKET", "")),
 		},
 	}
 	if v := os.Getenv("BOOP_PORT"); v != "" {
@@ -99,6 +161,12 @@ func Load() (Config, error) {
 		c.RetentionDaysSet = true
 	}
 	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
+	if c.PlayConsole.RTDNAudience == "" && c.BaseURL != "" {
+		c.PlayConsole.RTDNAudience = c.BaseURL + "/api/v1/integrations/play/rtdn"
+	}
+	if c.PlayConsole.RTDNToken != "" && len(c.PlayConsole.RTDNToken) < 16 {
+		return c, fmt.Errorf("BOOP_PLAY_RTDN_TOKEN must be at least 16 characters")
+	}
 	if (c.AdminUser == "") != (c.AdminPassword == "") {
 		return c, fmt.Errorf("BOOP_ADMIN_USER and BOOP_ADMIN_PASSWORD must be set together")
 	}

@@ -157,17 +157,13 @@ func (s *Server) ingestEnvelope(ctx context.Context, p projects.Project, body []
 	return firstID, count
 }
 
-// ingestOne stores one mapped event and pushes it unless a silence rule matches,
-// reporting whether it was actually stored.
+// ingestOne stores one mapped event and pushes it unless something suppresses
+// it, reporting whether it was accepted (a repeated Sentry event_id is
+// accepted but de-duplicated).
 func (s *Server) ingestOne(ctx context.Context, p projects.Project, in events.Input) bool {
-	e, err := s.Events.Create(ctx, p.ID, in, s.redactor(ctx))
-	if err != nil {
+	if _, _, err := s.ingest(ctx, p, in, "sentry"); err != nil {
 		s.Log.Warn("sentry.event_rejected", "project_id", p.ID, "error", err.Error())
 		return false
-	}
-	s.Log.Info("event.created", "event_id", e.ID, "project_id", p.ID, "event_level", e.Level, "via", "sentry")
-	if silenced := s.applySilence(ctx, &e); !silenced {
-		s.Dispatcher.Enqueue(e, p)
 	}
 	return true
 }
@@ -281,6 +277,10 @@ func (s *Server) mapSentryEvent(raw []byte) (events.Input, string, bool) {
 		Source:     "sentry",
 		ExternalID: clip(ev.EventID, 200),
 		Level:      sentryLevel(ev.Level),
+	}
+	if in.ExternalID != "" {
+		// Sentry SDKs retry with the same event_id: always de-duplicate on it.
+		in.DedupeKey = "sentry:" + in.ExternalID
 	}
 	if ts := sentryTime(ev.Timestamp); ts != "" {
 		in.OccurredAt = ts

@@ -12,3 +12,6 @@ secrets/
 .DS_Store
 bin/
 Design System/
+
+# Private Xcode signing overrides (see ios/README.md)
+ios/LocalSigning.xcconfig

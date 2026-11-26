@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,8 +30,16 @@ import (
 
 // fakeSender records notifications instead of talking to APNs.
 type fakeSender struct {
+	mu   sync.Mutex
 	sent []sentPush
 	err  error
+}
+
+// snapshot returns a copy of the sends so far (the dispatcher worker appends concurrently).
+func (f *fakeSender) snapshot() []sentPush {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]sentPush(nil), f.sent...)
 }
 
 type sentPush struct {
@@ -39,6 +48,8 @@ type sentPush struct {
 }
 
 func (f *fakeSender) Send(_ context.Context, token string, n apns.Notification) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.sent = append(f.sent, sentPush{token, n})
 	if f.err != nil {
 		return "", f.err
@@ -268,7 +279,7 @@ func TestEventAuth(t *testing.T) {
 	if r := e.do("POST", "/api/v1/projects", key, map[string]string{"name": "x"}); r.status != 403 {
 		t.Errorf("project key on admin endpoint: %d", r.status)
 	}
-	if r := e.do("GET", "/api/v1/projects", cred, nil); r.status != 403 {
+	if r := e.do("GET", "/api/v1/settings", cred, nil); r.status != 403 {
 		t.Errorf("device cred on admin endpoint: %d", r.status)
 	}
 }
@@ -573,11 +584,11 @@ func TestDeliveryFanOut(t *testing.T) {
 	if len(dl) != 2 {
 		t.Fatalf("deliveries = %d, want 2 (only devices with tokens)", len(dl))
 	}
-	if dl[0].(map[string]any)["status"] != "sent" || len(e.sender.sent) != 2 {
+	if dl[0].(map[string]any)["status"] != "sent" || len(e.sender.snapshot()) != 2 {
 		t.Errorf("deliveries: %s", r.raw)
 	}
-	if e.sender.sent[0].n.Title != "Uini · Test boop" || e.sender.sent[0].n.EventID == "" || e.sender.sent[0].n.ProjectID != pid {
-		t.Errorf("notification = %+v", e.sender.sent[0].n)
+	if e.sender.snapshot()[0].n.Title != "Uini · Test boop" || e.sender.snapshot()[0].n.EventID == "" || e.sender.snapshot()[0].n.ProjectID != pid {
+		t.Errorf("notification = %+v", e.sender.snapshot()[0].n)
 	}
 	evID := r.body["event"].(map[string]any)["id"].(string)
 	r = e.do("GET", "/api/v1/events/"+evID+"/deliveries", "", nil)
@@ -589,27 +600,27 @@ func TestDeliveryFanOut(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	e.server.Dispatcher.Start(ctx)
-	before := len(e.sender.sent)
+	before := len(e.sender.snapshot())
 	e.do("POST", "/api/v1/events", key, map[string]string{"title": "Critical thing", "level": "critical"})
 	deadline := time.Now().Add(3 * time.Second)
-	for len(e.sender.sent) < before+2 && time.Now().Before(deadline) {
+	for len(e.sender.snapshot()) < before+2 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if len(e.sender.sent) != before+2 {
-		t.Fatalf("async delivery: sent %d", len(e.sender.sent)-before)
+	if len(e.sender.snapshot()) != before+2 {
+		t.Fatalf("async delivery: sent %d", len(e.sender.snapshot())-before)
 	}
-	if !e.sender.sent[len(e.sender.sent)-1].n.Prominent {
+	if !e.sender.snapshot()[len(e.sender.snapshot())-1].n.Prominent {
 		t.Error("critical should be prominent")
 	}
 
 	// Notifications respect project preferences.
 	e.do("PATCH", "/api/v1/projects/"+pid, "", map[string]any{"min_level": "error"})
-	before = len(e.sender.sent)
+	before = len(e.sender.snapshot())
 	e.do("POST", "/api/v1/events", key, map[string]string{"title": "just info"})
 	e.do("POST", "/api/v1/test", "", nil) // success < error
 	time.Sleep(100 * time.Millisecond)
-	if len(e.sender.sent) != before {
-		t.Errorf("min_level ignored: %d new sends", len(e.sender.sent)-before)
+	if len(e.sender.snapshot()) != before {
+		t.Errorf("min_level ignored: %d new sends", len(e.sender.snapshot())-before)
 	}
 
 	// Status page reflects last push.
@@ -801,8 +812,12 @@ func TestAdminAuth(t *testing.T) {
 	if r := e.do("POST", "/api/v1/events", key, map[string]string{"title": "x"}); r.status != 201 {
 		t.Errorf("project key ingest under admin auth: %d %s", r.status, r.raw)
 	}
-	if r := e.do("GET", "/api/v1/projects", key, nil); r.status != 403 {
+	if r := e.do("GET", "/api/v1/settings", key, nil); r.status != 403 {
 		t.Errorf("project key on admin endpoint: %d", r.status)
+	}
+	// Reader endpoints refuse project keys too (they are not device credentials).
+	if r := e.do("GET", "/api/v1/projects", key, nil); r.status != 401 {
+		t.Errorf("project key on reader endpoint: %d", r.status)
 	}
 	tok := withCookie("POST", "/api/v1/pairing", nil).body["token"].(string)
 	r = e.do("POST", "/api/v1/pairing/exchange", "", map[string]string{"token": tok, "name": "phone"})
@@ -855,11 +870,11 @@ func TestSilences(t *testing.T) {
 		t.Fatalf("create title rule: %d %s", r.status, r.raw)
 	}
 	titleRule := r.body["id"].(string)
-	if r := e.do("GET", "/api/v1/silences", "", nil); len(r.body["silences"].([]any)) != 2 || len(r.body["fields"].([]any)) != 3 {
+	if r := e.do("GET", "/api/v1/silences", "", nil); len(r.body["silences"].([]any)) != 2 || len(r.body["fields"].([]any)) != 7 {
 		t.Errorf("list: %s", r.raw)
 	}
 
-	sent := func() int { return len(e.sender.sent) }
+	sent := func() int { return len(e.sender.snapshot()) }
 	wait := func(n int) {
 		deadline := time.Now().Add(2 * time.Second)
 		for sent() < n && time.Now().Before(deadline) {
@@ -933,8 +948,8 @@ func TestSilences(t *testing.T) {
 	if ev := e.do("GET", "/api/v1/events/"+ev["id"].(string), "", nil).body; ev["silenced"] != true {
 		t.Errorf("history should keep the silenced flag")
 	}
-	// Device credentials cannot manage silences.
-	if r := e.do("GET", "/api/v1/silences", c, nil); r.status != 403 {
+	// A paired phone may list silences (v2: muting from the phone).
+	if r := e.do("GET", "/api/v1/silences", c, nil); r.status != 200 {
 		t.Errorf("device on silences: %d", r.status)
 	}
 
@@ -1006,13 +1021,13 @@ func TestEventActions(t *testing.T) {
 
 	// The push carries the actions and asks for the actions category.
 	deadline := time.Now().Add(3 * time.Second)
-	for len(e.sender.sent) < 1 && time.Now().Before(deadline) {
+	for len(e.sender.snapshot()) < 1 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if len(e.sender.sent) < 1 {
+	if len(e.sender.snapshot()) < 1 {
 		t.Fatal("no push sent")
 	}
-	n := e.sender.sent[0].n
+	n := e.sender.snapshot()[0].n
 	if len(n.Actions) != 2 || n.Actions[0].Label != "Open in Stripe" {
 		t.Errorf("push actions = %+v", n.Actions)
 	}

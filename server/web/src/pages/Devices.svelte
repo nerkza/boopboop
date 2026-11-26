@@ -93,8 +93,8 @@
       <div class="pair" in:pop>
         <QR data={qrJSON} />
         <div class="pair-text">
-          <div class="setting">Scan with the Boop app</div>
-          <p class="secondary">Open Boop on your iPhone, tap Pair server, and point the camera at this code.</p>
+          <div class="setting">Scan with the BoopBoop app</div>
+          <p class="secondary">Open BoopBoop on your iPhone, tap Pair server, and point the camera at this code.</p>
           <p class="muted caption">Single use · expires in {Math.floor(secondsLeft / 60)}m {secondsLeft % 60}s</p>
           <p class="muted caption">Server address in the code: <span class="mono">{pairing.qr?.server}</span>. If that is not reachable from your phone, set BOOP_BASE_URL.</p>
           <button type="button" class="linkish" onclick={() => (showPayload = !showPayload)}>{showPayload ? 'Hide payload' : 'Show payload'}</button>
@@ -104,7 +104,7 @@
         <div style="margin-top: 16px" transition:panel><CodeBlock code={qrJSON} wrap /></div>
       {/if}
     {:else}
-      <p class="secondary lead" in:soft>Generates a one-time QR code that the Boop iOS app scans to connect to this server. Nothing to type.</p>
+      <p class="secondary lead" in:soft>Generates a one-time QR code that the BoopBoop iOS app scans to connect to this server. Nothing to type.</p>
     {/if}
   </Card>
 

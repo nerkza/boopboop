@@ -7,11 +7,18 @@ struct SettingsView: View {
     @State private var name = ""
     @State private var confirmDisconnect = false
     @State private var rePair = false
+    @State private var showDisplay = false
+    @AppStorage(AppearanceMode.storageKey) private var appearance = AppearanceMode.system.rawValue
+    @Environment(DisplayPreferences.self) private var display
+    @Environment(PreferencesStore.self) private var store
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DS.Space.s4) {
+                    appearanceCard
+                    customiseCard
+                    integrationsCard
                     serverCard
                     deviceCard
                     notificationsCard
@@ -21,6 +28,7 @@ struct SettingsView: View {
             }
             .background(DS.Colors.bg)
             .navigationTitle("Settings")
+            .sheet(isPresented: $showDisplay) { DisplaySettingsSheet() }
             .task {
                 name = session.deviceName
                 await push.refreshAuthorization()
@@ -29,6 +37,7 @@ struct SettingsView: View {
             .refreshable {
                 await push.refreshAuthorization()
                 await session.checkConnection()
+                if let c = session.client { await store.refresh(c) }
             }
             .confirmationDialog("Disconnect from this server?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                 Button("Disconnect", role: .destructive) { Task { await session.disconnect() } }
@@ -37,6 +46,72 @@ struct SettingsView: View {
                 Text("The device is removed from the server and pushes stop. You can pair again any time.")
             }
         }
+    }
+
+    private var appearanceCard: some View {
+        Card(title: "Appearance") {
+            Picker("Theme", selection: $appearance) {
+                ForEach(AppearanceMode.allCases) { m in Text(m.label).tag(m.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("settings.appearance")
+            SettingRow(label: "Accent") {
+                EmptyView()
+            }
+            AccentPicker(hex: Binding(get: { display.accentHex }, set: { display.accentHex = $0 }))
+        }
+    }
+
+    private var customiseCard: some View {
+        Card(title: "Customise") {
+            Button {
+                showDisplay = true
+            } label: {
+                linkRow("Display & Layout", hint: "\(display.layoutStyle.label) rows, tags, stripes, timestamps.", systemImage: "textformat.size")
+            }
+            .buttonStyle(.plain)
+            NavigationLink {
+                DeliveryPreferencesView()
+            } label: {
+                linkRow("Quiet hours & delivery", hint: store.preferences.map { "Quiet hours: \($0.quietHours.summary)" } ?? "Quiet hours, cooldown, per-level sounds.", systemImage: "moon")
+            }
+            .buttonStyle(.plain)
+            NavigationLink {
+                LevelColorsView()
+            } label: {
+                linkRow("Level colours", hint: (store.preferences?.customLevelColors.isEmpty ?? true) ? "Default palette." : "\(store.preferences!.customLevelColors.count) customised.", systemImage: "paintpalette")
+            }
+            .buttonStyle(.plain)
+            NavigationLink {
+                TagStylesView()
+            } label: {
+                linkRow("Tag styles", hint: store.tagStyles.isEmpty ? "Colour tags by key or value." : "\(store.tagStyles.count) styles.", systemImage: "tag")
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var integrationsCard: some View {
+        Card(title: "Integrations") {
+            NavigationLink {
+                PlayConsoleView()
+            } label: {
+                linkRow("Google Play Console", hint: "Service account, RTDN and monitored Android apps.", systemImage: "app.badge")
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func linkRow(_ label: String, hint: String, systemImage: String) -> some View {
+        SettingRow(label: label, hint: hint) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage).foregroundStyle(DS.Colors.textMuted)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DS.Colors.textFaint)
+            }
+        }
+        .contentShape(Rectangle())
     }
 
     private var serverCard: some View {
@@ -114,7 +189,7 @@ struct SettingsView: View {
                 Fact(label: "App version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                 Fact(label: "Bundle id", value: Bundle.main.bundleIdentifier ?? "—", mono: true)
             }
-            Text("Boop is open source. This build is signed with your own Apple team; the bundle id must match APNS_BUNDLE_ID on your server.")
+            Text("BoopBoop is a customised build of the open-source Boop app. It is signed with your own Apple team; the bundle id must match APNS_BUNDLE_ID on your server.")
                 .font(DS.Text.caption).foregroundStyle(DS.Colors.textMuted)
         }
     }

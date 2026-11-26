@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="https://github.com/chrisgreg/boop/raw/main/docs/boop.png" width="160" alt="Boop logo" />
+  <img src="https://github.com/chrisgreg/boop/raw/main/docs/boop.png" width="160" alt="BoopBoop logo" />
 
-  <h1 align="center">Boop</h1>
+  <h1 align="center">BoopBoop</h1>
 
 <p align="center">
   <img src="https://img.shields.io/github/actions/workflow/status/chrisgreg/boop/ci.yml?branch=main" alt="CI" />
@@ -9,9 +9,11 @@
   <img src="https://img.shields.io/github/license/chrisgreg/boop" alt="License" />
 </p>
 
-A tiny, self-hosted notification inbox for developers. Something happened in one of your apps; Boop tells you on your phone.
+A tiny, self-hosted notification inbox for developers. Something happened in one of your apps; BoopBoop tells you on your phone.
 
 One Go binary, one SQLite file, one Docker container. Pushes go straight from your server to Apple's APNs. There is no hosted relay, account system, or telemetry.
+
+> **BoopBoop is a fork of [chrisgreg/boop](https://github.com/chrisgreg/boop)** by Chris Gregori, under the same MIT licence. It keeps Boop's API, environment variables, credentials and client libraries (`boop_proj_…` keys, `BOOP_*` settings, `/api/v1/…` paths), so every Boop client works unchanged. v2 adds opt-in de-duplication, timed and scoped mutes, quiet hours, push cooldowns, read state, tags with custom colours, a live inbox (Server-Sent Events), dark mode, and a Google Play Console integration. See [What is new in v2](#what-is-new-in-v2).
 
 </p>
 
@@ -29,6 +31,21 @@ curl https://boop.example.com/api/v1/events \
 </p>
 
 Your apps POST events with a project API key. The Go server redacts and stores them in SQLite, then pushes straight to Apple's APNs using your `.p8` key. The push carries only the title, body and event id; the iOS app fetches the full event from your server with its own device credential. The embedded web UI manages projects and devices and shows the pairing QR the phone scans. An interactive version lives in [`docs/architecture/index.html`](docs/architecture/index.html) (open it locally; the source is `boop.architecture.json`).
+
+## What is new in v2
+
+| Feature | What it does | Where |
+| --- | --- | --- |
+| Opt-in de-duplication | `"dedupe": true` with an `external_id`, or an `Idempotency-Key` header, returns the stored event for a repeat instead of a new one. Sentry and Play Console events always de-duplicate. | [De-duplication](#de-duplication) |
+| Timed and scoped mutes | Mute a fingerprint, title (exact or contains), source, type, level, tag or a whole project, for 15 min … 7 days, until a time, or forever. | [Silences](#silences) |
+| Quiet hours | A daily window (with time zone) when events are stored but not pushed; a level such as `critical` can break through. | [Delivery](#delivery-quiet-hours-cooldowns-and-sounds) |
+| Push cooldowns | After a push, repeats of the same fingerprint stay quiet for a window. Global default, per-project override, or `-1` to turn it off for one project. | [Delivery](#delivery-quiet-hours-cooldowns-and-sounds) |
+| Read state | Unread dots, mark read / unread / all read, unread counts on the tab and the app badge. | [API](#api) |
+| Tags | Flat `tags` on events (and scalar `data.tags`), tag filters, tag styles with a colour and label. | [Tags and colours](#tags-and-colours) |
+| Custom colours | Project accent colours, custom level colours (kept readable in both themes). | [Tags and colours](#tags-and-colours) |
+| Live inbox | `GET /api/v1/events/stream` (SSE): new events, read state and setting changes appear without a reload. | [API](#api) |
+| Dark mode | Web UI (System / Light / Dark) and iOS app. | — |
+| Google Play Console | Purchases and subscriptions (RTDN), reviews, daily installs and sales, release tracks. | [Google Play Console](#google-play-console) |
 
 ## What is in the box
 
@@ -224,13 +241,24 @@ All endpoints are under `/api/v1` (except the Sentry envelope endpoint). Errors 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | GET | `/health` | none | `{"status":"ok"}` |
-| POST | `/api/v1/events` | project key | Create event, returns `{id, created_at}` |
+| POST | `/api/v1/events` | project key | Create event; `201` with the event, or `200` with `"deduplicated": true` for an opted-in [repeat](#de-duplication) |
 | POST | `/api/:id/envelope/` | Sentry DSN key | [Sentry SDK](#sentry-sdks--drop-in-dsn) ingest; DSN public key is a project API key |
 | GET | `/api/v1/events?project=&level=&source=&fingerprint=&since=&until=&silenced=&grouped=&before=&limit=` | device or none | List, newest first; `next_cursor` feeds `before`; `silenced=true\|false` filters; `grouped=true` collapses repeated fingerprints into one row with `group: {count, first_seen, last_seen}` |
 | GET | `/api/v1/events/:id` | device or none | Full event |
+| GET | `/api/v1/events/stream` | device or none | Server-Sent Events: `event.created`, `event.updated`, `events.read_all`, `silence.changed`, `project.changed`, `preferences.changed` |
+| POST | `/api/v1/events/:id/read`, `/api/v1/events/:id/unread` | device or none | Read state; returns `{event, unread_count}` |
+| POST | `/api/v1/events/read-all` | device or none | `{project_id?, level?, before?}` → `{updated, unread_count}` |
+| GET | `/api/v1/events/unread-count` | device or none | `{unread_count, by_project}` |
+| GET/PATCH | `/api/v1/preferences` | device or none | Quiet hours, default cooldown, per-level push, custom level colours |
+| GET | `/api/v1/tags` | device or none | Recent tags with counts |
+| GET/PUT, DELETE | `/api/v1/tag-styles`, `/api/v1/tag-styles/:id` | device or none | Tag colours and labels (`PUT` upserts by `tag_key` + `tag_value`) |
+| GET | `/api/v1/integrations/play/status`, `/api/v1/integrations/play/apps` | device or none | [Play Console](#google-play-console) status (no secrets) and apps |
+| POST, PATCH, DELETE | `/api/v1/integrations/play/apps[/:id]`, `…/:id/poll` | admin | Manage Play Console apps; run a poll now |
+| POST | `/api/v1/integrations/play/rtdn` | OIDC or `X-Boop-Play-Token` | Pub/Sub push endpoint |
 | GET | `/api/v1/events/:id/deliveries` | device or none | Push attempts for an event |
 | GET/POST | `/api/v1/projects` | admin | List / create (returns `api_key` once) |
-| GET/PATCH/DELETE | `/api/v1/projects/:id` | admin | Manage |
+| GET/PATCH | `/api/v1/projects/:id` | device or none | Read / change name, icon, colour, labels, push settings, `cooldown_seconds` (`-1` off, `0` default) |
+| DELETE | `/api/v1/projects/:id` | admin | Delete the project and its events |
 | POST | `/api/v1/projects/:id/rotate-key` | admin | New key, old one stops working |
 | POST | `/api/v1/pairing` | admin | One-time pairing token + QR payload (10 min, single use) |
 | DELETE | `/api/v1/pairing/:id` | admin | Revoke |
@@ -240,16 +268,16 @@ All endpoints are under `/api/v1` (except the Sentry envelope endpoint). Errors 
 | GET | `/api/v1/devices` | admin | List paired devices |
 | GET | `/api/v1/status` | admin | Health, APNs state, counts, last push |
 | GET/PATCH | `/api/v1/settings` | admin | `retention_days`, `redact_keys`, `setup_completed`, `mcp_enabled` (read-only `mcp_token_set` says whether `BOOP_MCP_TOKEN` is configured) |
-| GET/POST | `/api/v1/silences` | admin | Rules that stop matching events from being pushed: `{field: fingerprint\|title\|source, value, project_id?, note?}` |
-| GET | `/api/v1/silences/:id` | admin | One rule |
-| DELETE | `/api/v1/silences/:id` | admin | Remove a rule (already-silenced events keep their flag) |
-| POST | `/api/v1/events/:id/unsilence` | admin | Clear the flag and push the event now |
+| GET/POST | `/api/v1/silences` | device or none | Rules that stop matching events from being pushed: `{field: fingerprint\|title\|source\|type\|level\|tag\|all, value, match_mode?: exact\|contains, project_id?, note?, duration_seconds? \| expires_at?}`; `?include_expired=true` lists ended rules |
+| GET | `/api/v1/silences/:id` | device or none | One rule |
+| DELETE | `/api/v1/silences/:id` | device or none | Remove a rule (already-silenced events keep their flag) |
+| POST | `/api/v1/events/:id/unsilence` | device or none | Clear the flag and push the event now |
 | POST | `/api/v1/test` | admin | Create a test event and push it |
 | POST | `/mcp` | MCP token, device, or admin | Read-only [MCP](#mcp-for-ai-agents) endpoint (Streamable HTTP); `404 mcp_disabled` when switched off in Settings |
 
-Event fields on `POST /api/v1/events`: `title` (required), `body`, `level`, `source`, `type`, `external_id`, `fingerprint`, `occurred_at`, `data`, `actions` — see [`integration-llms.md`](integration-llms.md) for limits.
+Event fields on `POST /api/v1/events`: `title` (required), `body`, `level`, `source`, `type`, `external_id`, `dedupe`, `fingerprint`, `occurred_at`, `tags`, `data`, `actions` — see [`integration-llms.md`](integration-llms.md) for limits.
 
-Credentials: project keys (`boop_proj_...`) can only create events; device credentials (`boop_dev_...`) can only read events and manage their own device. Only SHA-256 hashes are stored.
+Credentials: project keys (`boop_proj_...`) can only create events; device credentials (`boop_dev_...`) read events and use the reader endpoints above (read state, mutes, preferences, tag styles, project push settings) and manage their own device. "device or none" means a device credential, the admin login, or nothing when admin auth is off. Only SHA-256 hashes are stored.
 
 **Admin auth.** Set `BOOP_ADMIN_USER` and `BOOP_ADMIN_PASSWORD` and the web UI shows a sign-in screen; admin endpoints then need the session cookie it sets (`POST /api/v1/auth/login`) or HTTP Basic credentials (`curl -u user:pass …`). Sessions last 30 days and live in memory, so a restart signs everyone out. Leave both unset and everything is open — only do that behind your own proxy, Tailscale, or VPN. Either way, project and device credentials are refused on admin endpoints, so a leaked client secret never grants admin rights.
 
@@ -285,6 +313,7 @@ Any client that supports Streamable HTTP with a custom header can connect the sa
 | `APNS_PRIVATE_KEY_PATH` | | Path to the mounted `.p8` (preferred) |
 | `APNS_PRIVATE_KEY` | | Alternative: the `.p8` contents, as PEM text or base64 (`base64 -i key.p8 \| tr -d '\n'`) |
 | `APNS_ENVIRONMENT` | `production` | `sandbox` for Xcode debug builds |
+| `BOOP_PLAY_*` | | Optional [Google Play Console](#google-play-console) settings |
 
 ## Apple setup
 
@@ -321,11 +350,95 @@ The app posts the token to `/api/v1/pairing/exchange`, stores the returned devic
 
 ## Silences
 
-Some events you want stored but not on your phone: a known flaky job, a noisy warning. On any event's page click **Silence events like this** and pick what to match — its fingerprint, its title, or its source — for that project or every project. Matching events still arrive in the inbox (marked *silenced*) and in the iOS app, but no push is sent. Filter the inbox to **Silenced only** to review them; a silenced event's page shows the rule that caught it with **Remove rule** and **Unsilence and push now**. Manage all rules under **Settings → Silences**. Fingerprint and source match exactly; title ignores case.
+Some events you want stored but not on your phone: a known flaky job, a noisy warning, a deploy window. Click the mute button on an inbox row or **Mute…** on an event (swipe left on the phone) and pick:
+
+- **What to match:** the fingerprint, the title (exact or *contains*), the source, the event type, the level, one of its tags (`key=value`), or **all events** in the project.
+- **Scope:** only that project, or every project.
+- **For how long:** 15 min, 1 hour, 8 hours, 24 hours, 7 days, until a date and time, or forever. Timed mutes end on their own.
+
+Matching events still arrive in the inbox (marked with the reason) and on the phone, but no push is sent. Filter the inbox to **Silenced only** to review them; a silenced event's page shows the rule that caught it with **Remove rule** and **Unsilence and push now**. Manage rules under **Settings → Silences** (web) or the **Mutes** tab (iOS). Exact title matches ignore case; *contains* is a case-insensitive substring.
 
 ## Grouping and actions
 
 Events that share a `fingerprint` within a project are shown as one row (`KeyError ×47 · First seen 09:31 · Last seen 10:42`) in the web inbox and on the phone; open it for the individual occurrences, or untick **Group repeats** to see every row. Events can also carry up to three `actions` (`{label, url}`) that appear as buttons on the push notification and in the event detail — open the deploy, the Stripe payment, the error in your tracker. See [Send an event](#send-an-event).
+
+## De-duplication
+
+Off by default, so a v1 sender that reuses `external_id` as a reference still gets a new event every time. Opt in per request:
+
+```bash
+# body switch: a repeat of the same external_id in this project returns the stored event
+curl … -d '{"title": "Order 42 paid", "external_id": "order-42-paid", "dedupe": true}'
+
+# or a header (wins over external_id; 200 characters or fewer)
+curl … -H "Idempotency-Key: order-42-paid" -d '{"title": "Order 42 paid"}'
+```
+
+A new event answers `201 Created`; a repeat answers `200 OK` with the stored event and `"deduplicated": true`, and nothing is pushed again. `"dedupe": true` without an `external_id` or header is rejected with `422`. Sentry envelopes (by Sentry `event_id`) and Play Console events (by a stable `play:…` key) always de-duplicate, so redeliveries never double-notify.
+
+## Delivery: quiet hours, cooldowns and sounds
+
+Set these in **Settings → Delivery** (web) or **Settings → Quiet hours & delivery** (iOS); they are stored on the server (`GET/PATCH /api/v1/preferences`) and apply to every device.
+
+- **Quiet hours:** `{enabled, start: "22:00", end: "07:00", timezone: "Europe/London", bypass_level: "critical"}`. Events in the window are stored with `suppressed_reason: "quiet_hours"`; levels at or above `bypass_level` still push.
+- **Cooldown:** `default_cooldown_seconds` (0 = off, up to 86400). A project's `cooldown_seconds` overrides it: `0` uses the default, `-1` turns the cooldown off for that project, a positive value is its own window. A critical event always pushes once.
+- **Per-level push:** sound (`default`, `none`, `bell`, `chime`, `ping`, `urgent`) and interruption level (`auto`, `passive`, `active`, `time-sensitive`) for each level; a project's own `push_sound` and `interruption_level` win.
+
+Suppression order: silence rule, project push off / below its minimum level, quiet hours, cooldown. Each event records why it did not push in `suppressed_reason`.
+
+## Tags and colours
+
+Send flat tags with an event (`"tags": {"env": "prod", "region": "eu"}`, at most 50, keys 1–100 characters without `=`, values up to 256); scalar values under `data.tags` are merged in. Click a tag in the inbox to filter by it (`GET /api/v1/events?tag=env=prod`, repeatable). **Settings → Tag styles** gives a `key` or `key=value` a colour and an optional label (40 characters); an exact `key=value` style wins over a style for the whole key, and other tags get a muted tint. Projects have an accent colour and an icon, and each level's fill and strong colour can be customised; text colours are adjusted to stay readable in light and dark mode. Project *labels* (`tags` on a project) are metadata on the project only; they are not added to its events.
+
+## Google Play Console
+
+BoopBoop can route an Android app's Play Console activity into a project. Add apps under **Integrations → Google Play Console** in the web UI; the iOS app shows the same status read-only (**Settings → Integrations**).
+
+| Collector | Source | Default |
+| --- | --- | --- |
+| Real-time developer notifications (purchases, subscriptions, voided purchases) | Pub/Sub push to `POST /api/v1/integrations/play/rtdn` | on |
+| Reviews (new and edited, last 7 days) | Android Publisher API | on |
+| Daily installs and sales summary | Play Console export bucket in Cloud Storage | on |
+| Release tracks (status and rollout changes) | Android Publisher API (edits) | **off** |
+
+The first reviews and tracks polls record a baseline, so existing reviews and releases do not alert. **Poll now** runs every enabled collector at once; otherwise each app is polled every 5–1440 minutes (default 15).
+
+**Server settings** (environment only; credentials are never stored in the database):
+
+| Variable | Notes |
+| --- | --- |
+| `BOOP_PLAY_SERVICE_ACCOUNT_JSON` | Service account key JSON, raw or base64. Needed for reviews, tracks, reports and RTDN purchase details. |
+| `BOOP_PLAY_SERVICE_ACCOUNT_PATH` | Alternative: path to the key file (wins over the JSON value). |
+| `BOOP_PLAY_RTDN_SERVICE_ACCOUNT` | OIDC (preferred): the email of the service account that Pub/Sub uses to sign push requests. |
+| `BOOP_PLAY_RTDN_AUDIENCE` | OIDC: the audience set on the push subscription (for example the webhook URL). |
+| `BOOP_PLAY_RTDN_TOKEN` | Optional fallback for a trusted relay or custom sender (standard Pub/Sub push cannot add custom headers): a shared secret, 16+ characters, sent in the `X-Boop-Play-Token` header. |
+| `BOOP_PLAY_GCS_BUCKET` | Default export bucket (`pubsite_prod_rev_…`) for daily installs and sales; each app can override it. |
+
+Setup:
+
+1. In Google Cloud, create a service account for polling and a JSON key. In Play Console → **Users and permissions**, invite it with access to the app (view app information and financial data). Give it **Storage Object Viewer** on the export bucket for reports.
+2. Create a Pub/Sub topic, link it in Play Console → **Monetization setup**, and add a **push** subscription to `https://<your server>/api/v1/integrations/play/rtdn`.
+3. Authenticate the push. Use **OIDC** for direct Pub/Sub push subscriptions (standard Pub/Sub push cannot add custom HTTP headers): turn on authentication on the subscription and set `BOOP_PLAY_RTDN_SERVICE_ACCOUNT` and `BOOP_PLAY_RTDN_AUDIENCE`. If you forward through a trusted relay or custom sender, you may instead set `BOOP_PLAY_RTDN_TOKEN` and send it in the `X-Boop-Play-Token` header. The token is **never** accepted as a query parameter, because proxies log URLs. With neither set, the webhook refuses every message.
+4. Restart, open **Integrations**, check the status card, and add the app (package name, BoopBoop project, collectors).
+
+**Release tracks need a dedicated polling identity.** Reading tracks opens an edit, and Google Play allows one active edit per app for each API user. If your CI publishes with the same service account, a poll can cancel its open edit. Turn on tracks only when the polling service account is separate from the one CI uses.
+
+## Upgrading from v1.3 and rollback
+
+Migrations `0004`–`0006` are additive and run automatically on startup. Because migration `0004` adds indexes and backfills `read_at = created_at` on existing events in one SQLite write transaction, upgrade with a single writer:
+
+1. Stop the v1.3 container.
+2. Back up SQLite: `sqlite3 boop.db ".backup boop.db.pre-v2"`.
+3. Start the v2 container.
+
+**Rolling back to v1.3:** Either restore `boop.db.pre-v2` before starting v1.3, or (to keep newer events) delete every timed silence and v2-only silence rule first—v1.3 ignores `expires_at` and `match_mode`, so even a currently active timed mute would become permanent after rollback:
+
+```sql
+DELETE FROM silences
+WHERE expires_at IS NOT NULL
+   OR field NOT IN ('fingerprint', 'title', 'source')
+   OR match_mode <> 'exact';
+```
 
 ## Redaction
 
@@ -348,4 +461,4 @@ See [CHANGELOG.md](CHANGELOG.md). Releases are tagged `vX.Y.Z`; the server, web 
 
 ## Licence
 
-MIT.
+MIT. BoopBoop is a fork of [chrisgreg/boop](https://github.com/chrisgreg/boop); the original copyright notice is kept in [LICENSE](LICENSE).

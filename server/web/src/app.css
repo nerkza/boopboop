@@ -19,7 +19,7 @@
   --up-divider-on-dark: rgba(253, 253, 254, 0.12);
   /* Accent — periwinkle */
   --up-accent: #7C83E8;
-  --up-accent-hover: #5A62D4;
+  --up-accent-hover: #575FCD;
   --up-accent-line: #8B92EC;
   --up-accent-tint: #EEF0FB;
   /* Status pastels */
@@ -69,23 +69,135 @@
   --up-page-max: 720px;
   --up-page-pad: 32px;
 
-  /* Boop event levels, mapped onto the status pastel pattern (fill + strong pair). */
-  --boop-info: var(--up-operational);
-  --boop-info-strong: var(--up-operational-strong);
-  --boop-success: #DDF3EA;
-  --boop-success-strong: var(--up-alt-mint);
-  --boop-warning: #FCE8D0;
-  --boop-warning-strong: var(--up-degraded-strong);
-  --boop-error: #E8DFFA;
-  --boop-error-strong: var(--up-outage-strong);
-  --boop-critical: var(--up-outage);
-  --boop-critical-strong: #6A45C4;
+  /* Boop event levels, mapped onto the status pastel pattern (fill + strong pair).
+     --boop-c-* are custom colours from server preferences (set by lib/prefs);
+     --boop-*-text is the AA-calibrated text variant of the strong colour. */
+  --boop-info: var(--boop-c-info, #DBDFF8);
+  --boop-info-strong: var(--boop-c-info-strong, #A9ADD9);
+  --boop-info-text: var(--boop-c-info-text, #5D607A);
+  --boop-success: var(--boop-c-success, #DDF3EA);
+  --boop-success-strong: var(--boop-c-success-strong, #5FBF9F);
+  --boop-success-text: var(--boop-c-success-text, #407568);
+  --boop-warning: var(--boop-c-warning, #FCE8D0);
+  --boop-warning-strong: var(--boop-c-warning-strong, #E0912F);
+  --boop-warning-text: var(--boop-c-warning-text, #8A5E2A);
+  --boop-error: var(--boop-c-error, #E8DFFA);
+  --boop-error-strong: var(--boop-c-error-strong, #8A63E0);
+  --boop-error-text: var(--boop-c-error-text, #7152B5);
+  --boop-critical: var(--boop-c-critical, #9B7BEA);
+  --boop-critical-strong: var(--boop-c-critical-strong, #6A45C4);
+  --boop-critical-text: var(--boop-c-critical-text, #6A45C4);
+
+  /* Page canvas behind cards; the same as --up-bg in light mode. */
+  --up-canvas: #FDFDFE;
+  --up-shadow-card: none;
+  --up-shadow-pop: 0 12px 32px rgba(23, 24, 31, 0.14), 0 0 0 1px rgba(23, 24, 31, 0.05);
+  --up-scrim: rgba(23, 24, 31, 0.32);
+  color-scheme: light;
+}
+
+/* Dark theme: deep obsidian canvas, elevated card surfaces, AA-calibrated text
+   and level colours. lib/theme sets data-theme; the media query covers the
+   moment before the inline script in index.html runs (and no-JS). */
+:root[data-theme="dark"] {
+  --up-canvas: #0E1015;
+  --up-bg: #161922;
+  --up-bg-hover: #1D212D;
+  --up-ink: #F1F3F9;
+  --up-surface-dark: #0A0C10;
+  --up-text: #F1F3F9;
+  --up-text-secondary: #A4A8B8;
+  --up-text-muted: #8E92A3;
+  --up-text-inactive: #6E7283;
+  --up-text-faint: #5E6273;
+  --up-text-on-dark: #FDFDFE;
+  --up-border-hairline: #232735;
+  --up-border-control: #2E3344;
+  --up-divider-on-dark: rgba(253, 253, 254, 0.14);
+  --up-accent: #7C83E8;
+  --up-accent-hover: #AEB3F5;
+  --up-accent-line: #9298F0;
+  --up-accent-tint: #252A47;
+  --up-degraded-strong: #F0A955;
+  --up-outage-strong: #B79CF2;
+  --up-alt-mint: #6FD3B0;
+  --up-shadow-tooltip: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --up-shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.5);
+  --up-ring-inset: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --up-shadow-card: 0 1px 0 rgba(255, 255, 255, 0.02) inset;
+  --up-shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --up-scrim: rgba(5, 6, 9, 0.6);
+
+  --boop-info: var(--boop-cd-info, #34384C);
+  --boop-info-strong: var(--boop-cd-info-strong, #AEB3F5);
+  --boop-info-text: var(--boop-cd-info-text, #AEB3F5);
+  --boop-success: var(--boop-cd-success, #283E3E);
+  --boop-success-strong: var(--boop-cd-success-strong, #6FD3B0);
+  --boop-success-text: var(--boop-cd-success-text, #6FD3B0);
+  --boop-warning: var(--boop-cd-warning, #42372E);
+  --boop-warning-strong: var(--boop-cd-warning-strong, #F2AE5C);
+  --boop-warning-text: var(--boop-cd-warning-text, #F2AE5C);
+  --boop-error: var(--boop-cd-error, #36334C);
+  --boop-error-strong: var(--boop-cd-error-strong, #B69AF5);
+  --boop-error-text: var(--boop-cd-error-text, #B69AF5);
+  --boop-critical: var(--boop-cd-critical, #3A364E);
+  --boop-critical-strong: var(--boop-cd-critical-strong, #C9A8FF);
+  --boop-critical-text: var(--boop-cd-critical-text, #C9A8FF);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --up-canvas: #0E1015;
+    --up-bg: #161922;
+    --up-bg-hover: #1D212D;
+    --up-ink: #F1F3F9;
+    --up-surface-dark: #0A0C10;
+    --up-text: #F1F3F9;
+    --up-text-secondary: #A4A8B8;
+    --up-text-muted: #8E92A3;
+    --up-text-inactive: #6E7283;
+    --up-text-faint: #5E6273;
+    --up-text-on-dark: #FDFDFE;
+    --up-border-hairline: #232735;
+    --up-border-control: #2E3344;
+    --up-divider-on-dark: rgba(253, 253, 254, 0.14);
+    --up-accent: #7C83E8;
+    --up-accent-hover: #AEB3F5;
+    --up-accent-line: #9298F0;
+    --up-accent-tint: #252A47;
+    --up-degraded-strong: #F0A955;
+    --up-outage-strong: #B79CF2;
+    --up-alt-mint: #6FD3B0;
+    --up-shadow-tooltip: 0 8px 24px rgba(0, 0, 0, 0.5);
+    --up-shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.5);
+    --up-ring-inset: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+    --up-shadow-card: 0 1px 0 rgba(255, 255, 255, 0.02) inset;
+    --up-shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --up-scrim: rgba(5, 6, 9, 0.6);
+
+    --boop-info: var(--boop-cd-info, #34384C);
+    --boop-info-strong: var(--boop-cd-info-strong, #AEB3F5);
+    --boop-info-text: var(--boop-cd-info-text, #AEB3F5);
+    --boop-success: var(--boop-cd-success, #283E3E);
+    --boop-success-strong: var(--boop-cd-success-strong, #6FD3B0);
+    --boop-success-text: var(--boop-cd-success-text, #6FD3B0);
+    --boop-warning: var(--boop-cd-warning, #42372E);
+    --boop-warning-strong: var(--boop-cd-warning-strong, #F2AE5C);
+    --boop-warning-text: var(--boop-cd-warning-text, #F2AE5C);
+    --boop-error: var(--boop-cd-error, #36334C);
+    --boop-error-strong: var(--boop-cd-error-strong, #B69AF5);
+    --boop-error-text: var(--boop-cd-error-text, #B69AF5);
+    --boop-critical: var(--boop-cd-critical, #3A364E);
+    --boop-critical-strong: var(--boop-cd-critical-strong, #C9A8FF);
+    --boop-critical-text: var(--boop-cd-critical-text, #C9A8FF);
+    color-scheme: dark;
+  }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
 body {
-  background: var(--up-bg);
+  background: var(--up-canvas);
   color: var(--up-text);
   font: var(--up-type-meta);
   -webkit-font-smoothing: antialiased;
@@ -107,6 +219,8 @@ h1, h2, h3, p { margin: 0; }
 .setting { font: var(--up-type-setting); color: var(--up-ink); }
 .hairline { border-top: 1px solid var(--up-border-hairline); }
 .mono { font: var(--up-type-code); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+:focus-visible { outline: 2px solid var(--up-accent-line); outline-offset: 2px; }
 
 @media (max-width: 600px) {
   :root { --up-page-pad: 16px; }

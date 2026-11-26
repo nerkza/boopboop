@@ -3,23 +3,58 @@ import SwiftUI
 /// Presented as a 3/4-height sheet from the inbox (and from a notification tap).
 struct EventDetailView: View {
     @Environment(AppSession.self) private var session
+    @Environment(PreferencesStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let route: EventRoute
+    /// Called with a fresher copy after read state or mute changes.
+    var onChange: ((Event) -> Void)?
+    /// Filters the inbox by a "key=value" tag; nil hides the option.
+    var onFilterTag: ((String) -> Void)?
 
     @State private var event: Event?
     @State private var error: String?
     @State private var showRaw = false
+    @State private var muteTarget: MuteRequest?
+    @State private var tagChoice: TagPair?
+    @State private var unsilencing = false
+    @State private var actionError: String?
 
     var body: some View {
         NavigationStack {
             content
                 .navigationTitle(event?.projectName ?? "Event")
                 .navigationBarTitleDisplayMode(.inline)
+                .sheet(item: $muteTarget) { req in
+                    QuickMuteSheet(event: req.event, initialTarget: req.target)
+                }
+                .confirmationDialog(tagChoice.map { "\($0.key) = \($0.value)" } ?? "", isPresented: Binding(
+                    get: { tagChoice != nil }, set: { if !$0 { tagChoice = nil } }
+                ), titleVisibility: .visible, presenting: tagChoice) { tag in
+                    if let onFilterTag {
+                        Button("Show events with this tag") { onFilterTag(tag.filter) }
+                    }
+                    if let event {
+                        Button("Mute this tag…") { muteTarget = MuteRequest(event: event, target: .tag(tag.key, tag.value)) }
+                    }
+                    Button("Copy") { copy(tag.filter) }
+                    Button("Cancel", role: .cancel) {}
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Close", systemImage: "xmark") { dismiss() }
                     }
                     if let event {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Menu {
+                                Button("Mute…", systemImage: "bell.slash") { muteTarget = MuteRequest(event: event) }
+                                Button(event.read ? "Mark unread" : "Mark read", systemImage: event.read ? "envelope.badge" : "envelope.open") {
+                                    Task { await setRead(!event.read) }
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .accessibilityIdentifier("event.more")
+                        }
                         ToolbarItem(placement: .topBarTrailing) {
                             Menu {
                                 Button("Copy", systemImage: "doc.on.doc") { copy(event.plainText) }
@@ -44,10 +79,14 @@ struct EventDetailView: View {
                     if copied {
                         Notice(tone: .good, text: "Copied.").transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    if event.silenced {
-                        Notice(tone: .info, text: "Matched a silence rule, so it was not pushed. Manage silences in the web UI.")
+                    if let reason = event.suppressionText {
+                        suppression(event, reason)
+                    }
+                    if let actionError {
+                        Notice(tone: .bad, text: actionError)
                     }
                     summary(event)
+                    tags(event)
                     actions(event)
                     sections(event)
                     raw(event)
@@ -97,6 +136,58 @@ struct EventDetailView: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private func suppression(_ e: Event, _ reason: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "bell.slash.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DS.Colors.accentHover)
+                Text(reason)
+                    .font(DS.Text.meta)
+                    .foregroundStyle(DS.Colors.accentHover)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if e.silenced {
+                Button {
+                    Task { await unsilence() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if unsilencing { ProgressView().controlSize(.small).tint(DS.Colors.textOnDark) }
+                        Text("Unsilence & Push")
+                    }
+                }
+                .buttonStyle(BoopButtonStyle(variant: .primary))
+                .disabled(unsilencing)
+                .accessibilityIdentifier("event.unsilence")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.Colors.accentTint, in: RoundedRectangle(cornerRadius: DS.Radius.tooltip, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func tags(_ e: Event) -> some View {
+        let tags = e.sortedTags
+        if !tags.isEmpty {
+            Card(title: "Tags") {
+                FlowLayout(spacing: 8) {
+                    ForEach(tags) { t in
+                        Button {
+                            tagChoice = t
+                        } label: {
+                            TagPill(key: t.key, value: t.value)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text("Tap a tag to filter the inbox or mute it.")
+                    .font(DS.Text.caption)
+                    .foregroundStyle(DS.Colors.textMuted)
             }
         }
     }
@@ -158,22 +249,6 @@ struct EventDetailView: View {
                 VStack(spacing: DS.Space.s1) {
                     ForEach(frames) { f in
                         StackFrameRow(frame: f)
-                    }
-                }
-            }
-        }
-        if let tags = s.tags, !tags.isEmpty {
-            Card(title: "Tags") {
-                FlowLayout(spacing: 8) {
-                    ForEach(tags, id: \.0) { k, v in
-                        HStack(spacing: 5) {
-                            Text(k).font(DS.Text.small).fontWeight(.medium).foregroundStyle(DS.Colors.textMuted)
-                            Text(v.display).font(DS.Text.small).foregroundStyle(DS.Colors.ink)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(DS.Colors.bgHover, in: Capsule())
-                        .overlay(Capsule().stroke(DS.Colors.ink.opacity(0.06)))
                     }
                 }
             }
@@ -262,12 +337,52 @@ struct EventDetailView: View {
 
     private func load() async {
         guard let client = session.client else { return }
+        let gen = store.generation
         error = nil
         do {
             let e = try await client.event(id: route.id)
+            guard gen == store.generation else { return }
             event = e
+            // Opening an event marks it read using the same client and pairing generation.
+            if !e.read { await setRead(true, client: client, expectedGeneration: gen) }
         } catch {
+            guard gen == store.generation else { return }
             self.error = (error as? APIError)?.message ?? error.localizedDescription
+        }
+    }
+
+    private func setRead(_ read: Bool, client explicitClient: APIClient? = nil, expectedGeneration: Int? = nil) async {
+        let gen = expectedGeneration ?? store.generation
+        guard gen == store.generation, let client = explicitClient ?? session.client, let current = event else { return }
+        do {
+            let r = read ? try await client.markRead(id: current.id) : try await client.markUnread(id: current.id)
+            guard gen == store.generation else { return }
+            event = r.event
+            store.setUnread(r.unreadCount, ifGeneration: gen)
+            onChange?(r.event)
+            if !read { dismiss() }
+        } catch {
+            guard gen == store.generation else { return }
+            // Older servers have no read state; stay quiet for those.
+            if let e = error as? APIError, e.status == 404 || e.status == 405 { return }
+            actionError = (error as? APIError)?.message ?? error.localizedDescription
+        }
+    }
+
+    private func unsilence() async {
+        guard let client = session.client, let current = event else { return }
+        let gen = store.generation
+        unsilencing = true
+        defer { if gen == store.generation { unsilencing = false } }
+        do {
+            let e = try await client.unsilence(id: current.id)
+            guard gen == store.generation else { return }
+            withAnimation(DS.Motion.snappy) { event = e }
+            actionError = nil
+            onChange?(e)
+        } catch {
+            guard gen == store.generation else { return }
+            actionError = (error as? APIError)?.message ?? error.localizedDescription
         }
     }
 }
