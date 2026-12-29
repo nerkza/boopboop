@@ -2,7 +2,7 @@ services:
   boop:
     build:
       context: ./server
-    image: ghcr.io/chrisgreg/boop:latest
+    image: boopboop:local
     restart: unless-stopped
     ports:
       - "8080:8080"

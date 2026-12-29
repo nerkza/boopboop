@@ -12,7 +12,7 @@ function parse(path: string): Route {
   const ev = p.match(/^\/events\/([^/]+)$/)
   if (ev) return { name: 'event', params: { id: decodeURIComponent(ev[1]) } }
   const grp = p.match(/^\/groups\/([^/]+)\/([^/]+)$/)
-  if (grp) return { name: 'group', params: { project: decodeURIComponent(grp[1]), fingerprint: decodeURIComponent(grp[2]) } }
+  if (grp) return { name: 'group', params: { project: decodeURIComponent(grp[1]), key: decodeURIComponent(grp[2]) } }
   if (p === '/projects') return { name: 'projects', params: {} }
   if (p === '/devices') return { name: 'devices', params: {} }
   if (p === '/integrations') return { name: 'integrations', params: {} }
@@ -59,9 +59,9 @@ export function link(e: MouseEvent) {
   router.navigate(href)
 }
 
-/** Path of the occurrences page for a fingerprint within a project. */
-export function groupPath(project: string, fingerprint: string): string {
-  return `/groups/${encodeURIComponent(project)}/${encodeURIComponent(fingerprint)}`
+/** Path of the occurrences page for a group_key within a project. */
+export function groupPath(project: string, groupKey: string): string {
+  return `/groups/${encodeURIComponent(project)}/${encodeURIComponent(groupKey)}`
 }
 
 export { parse as parseRoute }

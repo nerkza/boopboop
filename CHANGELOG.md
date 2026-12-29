@@ -4,6 +4,34 @@ All notable changes to Boop are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [2.1.0] — 2026-12-12
+
+### Added
+- **`group_key` on events.** The server stores a `group_key` on every event: the optional `group_key` field of `POST /api/v1/events` (≤ 200 characters), else the `fingerprint`, else `source|type|title`. Migration `0007` backfills existing events. Every event JSON carries `group_key`.
+- `GET /api/v1/events?group_key=` filter and `POST /api/v1/events/read-all` with `{"project_id", "group_key"}` to mark one group read.
+- **Level lists.** `level=error,critical` in `GET /api/v1/events`, in the read-all body and in the MCP tools.
+- `GET /api/v1/events/unread-count` adds `by_level` with all five levels.
+- **Project logos.** `PUT`, `GET` and `DELETE /api/v1/projects/{id}/logo`: PNG or JPEG only (checked by decoding the image), at most 512 KiB and 1024 × 1024 pixels. Projects carry `logo_version` and events `project_logo_version`; `GET …/logo?v=<version>` is cacheable as immutable. The web UI shows logos in place of the shape icon and adds **Upload logo** and **Remove logo** to project settings.
+- MCP: summaries carry `group_key`; `list_events` takes `group_key`; `get_event_group` accepts `group_key` as well as `fingerprint`.
+
+### Changed
+- `grouped=true` collapses events by `(project, group_key)` instead of `(project, fingerprint)`, so events without a fingerprint group too. Every row of a grouped listing carries `group: {count, unread, first_seen, last_seen}`, with `count` at least 1.
+- The web group page (`/groups/:project/:group_key`) and the event detail link use `group_key`.
+- iOS: traffic-light level filters, `group_key` grouping, project logo display, and synced group read state.
+
+## [2.0.0] — 2026-11-26
+
+### Added
+- **Opt-in de-duplication.** `dedupe: true` with `external_id`, or an `Idempotency-Key` header, returns the stored event (`200 OK` with `"deduplicated": true`) instead of creating a repeat. Sentry and Play Console events always de-duplicate.
+- **Timed and scoped silences.** Mute by fingerprint, title (exact or contains), source, type, level, tag, or whole project, for a fixed duration, until a timestamp, or forever.
+- **Quiet hours and push cooldowns.** Server-stored delivery preferences (`GET/PATCH /api/v1/preferences`) with daily quiet hours (time zone + bypass level), default and per-project push cooldowns, per-level sounds, and custom level colours.
+- **Read state.** Read/unread tracking (`POST /api/v1/events/:id/read`, `/unread`, `/read-all`), unread counts, and iOS app badge sync.
+- **Tags and tag styles.** Flat event tags, tag filters, and custom tag colours/labels (`/api/v1/tags`, `/api/v1/tag-styles`).
+- **Live inbox (SSE).** `GET /api/v1/events/stream` pushes live event, read-state, silence, project, and preference updates.
+- **Dark mode and web UI refresh.** System/Light/Dark themes, quick mute dialog, display density controls, and customisation cards in the Svelte web UI.
+- **Google Play Console integration.** Pub/Sub RTDN webhook, review polling, daily installs/sales reports from Cloud Storage, and optional release track polling.
+- **iOS v2 app.** Dark mode, display preferences, search and tag filters, swipe actions, Mutes and Projects tabs, tag styles, custom push sounds, and read-only Play Console status.
+
 ## [1.3.0] — 2026-08-30
 
 ### Added
@@ -45,7 +73,9 @@ All notable changes to Boop are recorded here. The format follows [Keep a Change
 - iOS app (SwiftUI, iOS 26): inbox with filters and cursor pagination, rich event detail (exception, stacktrace, tags, context, breadcrumbs, raw JSON), notification tap-through, Keychain-stored device credential.
 - Docker image, compose file and a Dokploy-specific compose file; architecture diagram (`docs/architecture`); `integration-llms.md` client spec.
 
-[Unreleased]: https://github.com/chrisgreg/boop/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/nerkza/boop/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/nerkza/boop/compare/v2.0.0...v2.1.0
+[2.0.0]: https://github.com/nerkza/boop/compare/v1.3.0...v2.0.0
 [1.3.0]: https://github.com/chrisgreg/boop/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/chrisgreg/boop/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/chrisgreg/boop/compare/v1.0.0...v1.1.0

@@ -14,7 +14,7 @@ struct PairingPayload: Codable, Equatable, Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .notJSON: "That code is not a BoopBoop pairing code."
+            case .notJSON: "That code is not a Boop pairing code."
             case .unsupportedVersion(let v): "Pairing code version \(v) is not supported by this app."
             case .badServer: "The pairing code has an invalid server address."
             case .badToken: "The pairing code has an invalid token."

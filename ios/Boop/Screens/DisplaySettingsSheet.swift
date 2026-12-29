@@ -7,7 +7,7 @@ struct DisplaySettingsSheet: View {
     var body: some View {
         NavigationStack {
             DisplaySettingsForm()
-                .navigationTitle("Display & Layout")
+                .navigationTitle("Display and layout")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
@@ -28,9 +28,9 @@ struct DisplaySettingsForm: View {
         @Bindable var display = display
         Form {
             Section("Preview") {
-                VStack(spacing: display.layoutStyle == .cards ? 10 : 0) {
+                VStack(spacing: 0) {
                     EventRow(event: SampleEvents.unread)
-                    if display.layoutStyle != .cards { Divider().overlay(DS.Colors.borderHairline) }
+                    Divider().overlay(DS.Colors.borderHairline)
                     EventRow(event: SampleEvents.read)
                 }
                 .listRowBackground(DS.Colors.bg)
@@ -48,8 +48,8 @@ struct DisplaySettingsForm: View {
                 }
             }
 
-            Section("Layout") {
-                Picker("Rows", selection: $display.layoutStyle) {
+            Section("Rows") {
+                Picker("Density", selection: $display.layoutStyle) {
                     ForEach(DisplayPreferences.LayoutStyle.allCases) { s in
                         Text(s.label).tag(s)
                     }
@@ -61,9 +61,7 @@ struct DisplaySettingsForm: View {
             }
 
             Section("Show") {
-                Toggle("Body preview", isOn: $display.showBodyPreview)
-                Toggle("Source", isOn: $display.showSource)
-                Toggle("Project colour stripe", isOn: $display.showProjectColorStripe)
+                Toggle("Body line", isOn: $display.showBodyPreview)
                 Toggle("Tags", isOn: $display.showTags)
                 if display.showTags {
                     Stepper(value: $display.maxVisibleTags, in: DisplayPreferences.tagRange) {
@@ -112,7 +110,7 @@ struct AccentPicker: View {
 enum SampleEvents {
     static let unread = Event(
         id: "preview_1", projectID: "preview", projectName: "Checkout", projectIcon: "circle:periwinkle", projectColor: "#7c83e8",
-        source: "api", type: "error", level: .error, title: "Payment webhook timed out",
+        source: "stripe", type: "error", level: .error, title: "Checkout · Payment webhook timed out",
         body: "Stripe did not answer within 10 s; retry scheduled.", fingerprint: "webhook-timeout",
         occurredAt: .now.addingTimeInterval(-240), createdAt: .now.addingTimeInterval(-240),
         read: false, tags: ["env": "prod", "region": "eu-west", "service": "billing", "team": "payments"]

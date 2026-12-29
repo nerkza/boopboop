@@ -60,6 +60,8 @@ struct Project: Codable, Identifiable, Sendable, Hashable {
     var pushSound: PushSound
     var interruptionLevel: InterruptionLevel
     var cooldownSeconds: Int
+    /// Changes when the logo changes (v2.1). "" = no logo, or a v2.0 server.
+    var logoVersion: String
 
     enum CodingKeys: String, CodingKey {
         case id, name, slug, icon, color, tags, notify
@@ -67,10 +69,12 @@ struct Project: Codable, Identifiable, Sendable, Hashable {
         case pushSound = "push_sound"
         case interruptionLevel = "interruption_level"
         case cooldownSeconds = "cooldown_seconds"
+        case logoVersion = "logo_version"
     }
 
     init(id: String, name: String, slug: String, icon: String, color: String = "", tags: [String] = [], notify: Bool = true,
-         minLevel: Level = .info, pushSound: PushSound = .default, interruptionLevel: InterruptionLevel = .auto, cooldownSeconds: Int = 0) {
+         minLevel: Level = .info, pushSound: PushSound = .default, interruptionLevel: InterruptionLevel = .auto, cooldownSeconds: Int = 0,
+         logoVersion: String = "") {
         self.id = id
         self.name = name
         self.slug = slug
@@ -82,6 +86,7 @@ struct Project: Codable, Identifiable, Sendable, Hashable {
         self.pushSound = pushSound
         self.interruptionLevel = interruptionLevel
         self.cooldownSeconds = cooldownSeconds
+        self.logoVersion = logoVersion
     }
 
     init(from decoder: any Decoder) throws {
@@ -97,6 +102,7 @@ struct Project: Codable, Identifiable, Sendable, Hashable {
         pushSound = PushSound(lenient: try c.decodeIfPresent(String.self, forKey: .pushSound) ?? "default")
         interruptionLevel = InterruptionLevel(lenient: try c.decodeIfPresent(String.self, forKey: .interruptionLevel) ?? "auto")
         cooldownSeconds = try c.decodeIfPresent(Int.self, forKey: .cooldownSeconds) ?? 0
+        logoVersion = (try? c.decodeIfPresent(String.self, forKey: .logoVersion)) ?? ""
     }
 }
 

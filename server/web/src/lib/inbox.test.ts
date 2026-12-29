@@ -6,7 +6,7 @@ const base: InboxFilter = { project: '', level: '', silenced: '', unread: false,
 let n = 0
 const ev = (over: Partial<Event> = {}): Event => ({
   id: `evt_${++n}`, project_id: 'prj_1', project_name: 'Uini', project_slug: 'uini', project_icon: 'circle:mint', source: 'ci', type: '',
-  level: 'info', title: 'Deploy ok', body: '', fingerprint: 'fp', data: {}, occurred_at: '', created_at: '2026-11-26T10:00:00Z', silenced: false, read: false, ...over,
+  level: 'info', title: 'Deploy ok', body: '', fingerprint: 'fp', group_key: 'fp', data: {}, occurred_at: '', created_at: '2026-11-26T10:00:00Z', silenced: false, read: false, ...over,
 })
 
 describe('matchesFilter', () => {
@@ -33,22 +33,31 @@ describe('matchesFilter', () => {
 describe('list merges', () => {
   it('prepends new events and ignores duplicates', () => {
     const a = ev()
-    const b = ev({ fingerprint: 'other' })
+    const b = ev({ fingerprint: 'other', group_key: 'other' })
     const list = mergeCreated([a], b, false)
     expect(list.map((x) => x.id)).toEqual([b.id, a.id])
     expect(mergeCreated(list, b, false)).toBe(list)
   })
   it('folds repeats into the grouped row and moves it to the top', () => {
-    const old = ev({ group: { count: 3, first_seen: '2026-11-26T08:00:00Z', last_seen: '2026-11-26T09:00:00Z' } })
-    const other = ev({ fingerprint: 'x' })
+    const old = ev({ group: { count: 3, unread: 1, first_seen: '2026-11-26T08:00:00Z', last_seen: '2026-11-26T09:00:00Z' } })
+    const other = ev({ fingerprint: 'x', group_key: 'x' })
     const fresh = ev({ created_at: '2026-11-26T11:00:00Z' })
     const list = mergeCreated([other, old], fresh, true)
     expect(list).toHaveLength(2)
     expect(list[0].id).toBe(fresh.id)
-    expect(list[0].group).toEqual({ count: 4, first_seen: '2026-11-26T08:00:00Z', last_seen: '2026-11-26T11:00:00Z' })
+    expect(list[0].group).toEqual({ count: 4, unread: 2, first_seen: '2026-11-26T08:00:00Z', last_seen: '2026-11-26T11:00:00Z' })
+  })
+  it('groups on group_key, not fingerprint, and gives a new group a count of one', () => {
+    const old = ev({ fingerprint: 'mc:signup:13:47', group_key: 'signups', group: { count: 1, unread: 1, first_seen: 'a', last_seen: 'a' } })
+    const fresh = ev({ fingerprint: 'mc:signup:13:49', group_key: 'signups', created_at: 'b' })
+    expect(mergeCreated([old], fresh, true)[0].group).toEqual({ count: 2, unread: 2, first_seen: 'a', last_seen: 'b' })
+    const lone = ev({ fingerprint: '', group_key: 'ci||Deploy ok', read: true, created_at: 'c' })
+    const out = mergeCreated([old], lone, true)
+    expect(out).toHaveLength(2)
+    expect(out[0].group).toEqual({ count: 1, unread: 0, first_seen: 'c', last_seen: 'c' })
   })
   it('updates in place keeping group info', () => {
-    const g = ev({ group: { count: 2, first_seen: 'a', last_seen: 'b' } })
+    const g = ev({ group: { count: 2, unread: 2, first_seen: 'a', last_seen: 'b' } })
     const out = mergeUpdated([g], { ...g, read: true, group: undefined })
     expect(out[0].read).toBe(true)
     expect(out[0].group?.count).toBe(2)
@@ -74,6 +83,8 @@ describe('list merges', () => {
     expect(out[0].project_name).toBe('New')
     expect(out[0].project_color).toBe('#ff0000')
     expect(out[1].project_name).toBe('Uini')
+    const logo = applyProject([ev()], { id: 'prj_1', name: 'Uini', icon: 'circle:mint', color: '', slug: 'uini', logo_version: '0123456789abcdef' })
+    expect(logo[0].project_logo_version).toBe('0123456789abcdef')
   })
 })
 

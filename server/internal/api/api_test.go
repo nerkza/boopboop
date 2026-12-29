@@ -1076,7 +1076,7 @@ func TestGroupedListing(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		keyErrIDs = append(keyErrIDs, post(k1, "KeyError", "error", "keyerror"))
 	}
-	post(k1, "Deploy done", "success", "") // no fingerprint: never grouped
+	post(k1, "Deploy done", "success", "") // no fingerprint: groups on source|type|title (v2.1)
 	post(k1, "Timeout", "warning", "timeout")
 	post(k1, "Timeout", "info", "timeout")    // same fingerprint, different level, latest
 	post(k2, "KeyError", "error", "keyerror") // same fingerprint, other project
@@ -1091,7 +1091,8 @@ func TestGroupedListing(t *testing.T) {
 		t.Errorf("ungrouped rows must not carry group info")
 	}
 
-	// Grouped: 5 KeyErrors collapse, the two Timeouts collapse, plain events stay, other project separate.
+	// Grouped: 5 KeyErrors collapse, the two Timeouts collapse, the two
+	// unfingerprinted Deploys collapse on source|type|title, other project separate.
 	r = e.do("GET", "/api/v1/events?grouped=true", "", nil)
 	evs := r.body["events"].([]any)
 	var titles []string
@@ -1103,7 +1104,7 @@ func TestGroupedListing(t *testing.T) {
 			byFp[ev["project_id"].(string)+"/"+fp] = ev
 		}
 	}
-	if len(evs) != 5 || strings.Join(titles, ",") != "Deploy done@Uini,KeyError@Infra,Timeout@Uini,Deploy done@Uini,KeyError@Uini" {
+	if len(evs) != 4 || strings.Join(titles, ",") != "Deploy done@Uini,KeyError@Infra,Timeout@Uini,KeyError@Uini" {
 		t.Fatalf("grouped rows: %v\n%s", titles, r.raw)
 	}
 	ke := byFp[p1+"/keyerror"]
@@ -1120,10 +1121,12 @@ func TestGroupedListing(t *testing.T) {
 		if ev["project_name"] == "Infra" && ev["group"].(map[string]any)["count"] != float64(1) {
 			t.Errorf("cross-project grouping: %v", ev["group"])
 		}
-		if ev["fingerprint"] == "" {
-			if _, ok := ev["group"]; ok {
-				t.Errorf("unfingerprinted event carries group: %v", ev)
-			}
+		g, ok := ev["group"].(map[string]any)
+		if !ok {
+			t.Fatalf("every grouped row must carry group: %v", ev)
+		}
+		if ev["fingerprint"] == "" && (g["count"] != float64(2) || ev["group_key"] != "||Deploy done" || g["unread"] != float64(2)) {
+			t.Errorf("unfingerprinted group: %v", ev)
 		}
 	}
 	if byFp[p1+"/timeout"]["group"].(map[string]any)["count"] != float64(2) || byFp[p1+"/timeout"]["level"] != "info" {

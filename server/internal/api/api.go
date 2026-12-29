@@ -33,7 +33,7 @@ import (
 )
 
 // Version is the server version, overridden at build time via -ldflags.
-var Version = "1.3.0"
+var Version = "2.1.0"
 
 // Server holds every dependency the handlers need.
 type Server struct {
@@ -115,6 +115,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/projects", s.readerAuth(s.listProjects))
 	mux.Handle("GET /api/v1/projects/{id}", s.readerAuth(s.getProject))
 	mux.Handle("PATCH /api/v1/projects/{id}", s.readerAuth(s.updateProject))
+	mux.Handle("GET /api/v1/projects/{id}/logo", s.readerAuth(s.getProjectLogo))
+	mux.Handle("PUT /api/v1/projects/{id}/logo", s.readerAuth(s.putProjectLogo))
+	mux.Handle("DELETE /api/v1/projects/{id}/logo", s.readerAuth(s.deleteProjectLogo))
 	mux.Handle("POST /api/v1/events/{id}/unsilence", s.readerAuth(s.unsilenceEvent))
 	mux.Handle("GET /api/v1/silences/{id}", s.readerAuth(s.getSilence))
 	mux.Handle("GET /api/v1/silences", s.readerAuth(s.listSilences))
@@ -423,6 +426,10 @@ func optionalBody(r *http.Request) bool {
 // fail maps domain errors to HTTP responses.
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, projects.ErrLogoTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
+	case errors.Is(err, projects.ErrNoLogo):
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, projects.ErrNotFound), errors.Is(err, events.ErrNotFound), errors.Is(err, devices.ErrNotFound), errors.Is(err, pairing.ErrNotFound), errors.Is(err, silences.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, tagstyles.ErrNotFound):
@@ -775,7 +782,7 @@ func (s *Server) publishEvent(ctx context.Context, typ string, e events.Event) {
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := events.Filter{ProjectID: q.Get("project"), Level: q.Get("level"), Source: q.Get("source"), Fingerprint: q.Get("fingerprint"), Before: q.Get("before"),
+	f := events.Filter{ProjectID: q.Get("project"), Level: q.Get("level"), Source: q.Get("source"), Fingerprint: q.Get("fingerprint"), GroupKey: q.Get("group_key"), Before: q.Get("before"),
 		Since: q.Get("since"), Until: q.Get("until"), Grouped: q.Get("grouped") == "true" || q.Get("grouped") == "1",
 		Query: q.Get("q"), Type: q.Get("type")}
 	for _, t := range q["tag"] {
@@ -789,8 +796,9 @@ func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 		b := v == "true" || v == "1"
 		f.Unread = &b
 	}
-	if f.Level != "" && !levels.Valid(f.Level) {
-		writeError(w, http.StatusUnprocessableEntity, "invalid", "level must be one of "+strings.Join(levels.All, ", "))
+	var err error
+	if f.Level, err = events.ParseLevels(f.Level); err != nil {
+		s.fail(w, err)
 		return
 	}
 	if v := q.Get("silenced"); v != "" {
@@ -985,6 +993,66 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Broker.Publish(broker.ProjectChanged, map[string]any{"action": "updated", "project": p})
 	writeJSON(w, http.StatusOK, p)
+}
+
+// putProjectLogo stores the raw request body as the project's logo.
+func (s *Server) putProjectLogo(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, projects.MaxLogoBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			s.fail(w, projects.ErrLogoTooLarge)
+			return
+		}
+		writeError(w, http.StatusBadRequest, "bad_body", "could not read the request body")
+		return
+	}
+	p, err := s.Projects.SetLogo(r.Context(), r.PathValue("id"), body)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.Log.Info("project.logo_set", "project_id", p.ID, "logo_version", p.LogoVersion)
+	s.Broker.Publish(broker.ProjectChanged, map[string]any{"action": "updated", "project": p})
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) deleteProjectLogo(w http.ResponseWriter, r *http.Request) {
+	p, err := s.Projects.DeleteLogo(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.Log.Info("project.logo_removed", "project_id", p.ID)
+	s.Broker.Publish(broker.ProjectChanged, map[string]any{"action": "updated", "project": p})
+	writeJSON(w, http.StatusOK, p)
+}
+
+// getProjectLogo serves the logo bytes. A request with ?v=<version> names
+// one immutable version and may be cached for good.
+func (s *Server) getProjectLogo(w http.ResponseWriter, r *http.Request) {
+	l, err := s.Projects.GetLogo(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	h := w.Header()
+	etag := `"` + l.Version + `"`
+	h.Set("ETag", etag)
+	h.Set("X-Content-Type-Options", "nosniff")
+	if v := r.URL.Query().Get("v"); v != "" && v == l.Version {
+		h.Set("Cache-Control", "private, max-age=31536000, immutable")
+	} else {
+		h.Set("Cache-Control", "private, no-cache")
+	}
+	if match := r.Header.Get("If-None-Match"); match == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", l.ContentType)
+	h.Set("Content-Length", strconv.Itoa(len(l.Data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(l.Data)
 }
 
 func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
@@ -1213,7 +1281,12 @@ func (s *Server) unreadCount(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"unread_count": n, "by_project": by})
+	byLevel, err := s.Events.UnreadByLevel(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"unread_count": n, "by_project": by, "by_level": byLevel})
 }
 
 // ---- preferences ----

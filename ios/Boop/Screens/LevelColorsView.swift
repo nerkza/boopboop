@@ -15,13 +15,13 @@ struct LevelColorsView: View {
                     row(level)
                 }
             } footer: {
-                Text("Fill is the soft background; strong is the dot and label colour. Colours sync to every device and the web UI.")
+                Text("Fill is the soft background. Strong is the glyph and label colour. Each level keeps its own shape, whatever the colour. Colours sync to every device and the web UI.")
             }
             if let error {
-                Section { Text(error).foregroundStyle(DS.Colors.outageStrong) }
+                Section { Text(error).foregroundStyle(DS.Colors.danger) }
             }
             Section {
-                Button("Reset all to defaults", role: .destructive) { draft = [:] }
+                Button("Reset all to traffic-light defaults", role: .destructive) { draft = [:] }
                     .disabled(draft.isEmpty)
             }
         }
@@ -47,11 +47,9 @@ struct LevelColorsView: View {
         let custom = draft[level.rawValue]
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(level.label)
-                    .font(DS.Text.small)
-                    .foregroundStyle(LevelPalette(overrides: draft).strong(level))
+                LevelBadge(level: level, size: 16)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .frame(height: 30)
                     .background(LevelPalette(overrides: draft).fill(level), in: Capsule())
                 Spacer()
                 if custom != nil {

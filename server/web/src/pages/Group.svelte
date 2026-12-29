@@ -11,7 +11,7 @@
   import Skeleton from '../lib/ui/Skeleton.svelte'
   import { rowIn } from '../lib/motion'
 
-  let { project, fingerprint }: { project: string; fingerprint: string } = $props()
+  let { project, groupKey }: { project: string; groupKey: string } = $props()
   let head = $state<Event | null>(null)
   let events = $state<Event[]>([])
   let cursor = $state<string | undefined>()
@@ -26,10 +26,10 @@
       if (reset) loading = true
       else loadingMore = true
       if (reset) {
-        const g = await api.events({ project, fingerprint, grouped: true, limit: 1 })
+        const g = await api.events({ project, group_key: groupKey, grouped: true, limit: 1 })
         head = g.events[0] ?? null
       }
-      const page = await api.events({ project, fingerprint, before: reset ? undefined : cursor, limit: 50 })
+      const page = await api.events({ project, group_key: groupKey, before: reset ? undefined : cursor, limit: 50 })
       events = reset ? page.events : [...events, ...page.events]
       cursor = page.next_cursor
       now = new Date()
@@ -43,13 +43,13 @@
 
   $effect(() => {
     project
-    fingerprint
+    groupKey
     load(true)
   })
 </script>
 
 <div class="stack">
-  <div class="crumb"><a href="/" onclick={link}>Inbox</a><span class="faint">/</span><span class="muted mono">{fingerprint}</span></div>
+  <div class="crumb"><a href="/" onclick={link}>Inbox</a><span class="faint">/</span><span class="muted mono">{groupKey}</span></div>
 
   {#if error}
     <Notice tone="bad">{error}</Notice>
@@ -59,7 +59,7 @@
     <Card>
       <div class="head">
         <div class="meta">
-          <span class="secondary proj"><ProjectIcon icon={head.project_icon} size={14} /><span>{head.project_name}</span></span>
+          <span class="secondary proj"><ProjectIcon icon={head.project_icon} projectId={head.project_id} logo={head.project_logo_version} size={14} /><span>{head.project_name}</span></span>
           <span class="faint">·</span>
           <LevelBadge level={head.level} />
           {#if head.source}<span class="faint">·</span><span class="muted">{head.source}</span>{/if}
@@ -67,7 +67,9 @@
         <h1>{head.title} <span class="count">{head.group?.count ?? events.length} occurrence{(head.group?.count ?? events.length) === 1 ? '' : 's'}</span></h1>
         {#if head.group}<p class="secondary">{seenRange(head.group.first_seen, head.group.last_seen, now)}</p>{/if}
         <div class="facts">
-          <div><span class="k">Fingerprint</span><span class="mono">{fingerprint}</span></div>
+          <div><span class="k">Group key</span><span class="mono">{groupKey}</span></div>
+          {#if head.fingerprint && head.fingerprint !== groupKey}<div><span class="k">Latest fingerprint</span><span class="mono">{head.fingerprint}</span></div>{/if}
+          {#if head.group}<div><span class="k">Unread</span><span>{head.group.unread} of {head.group.count}</span></div>{/if}
           {#if head.group}
             <div><span class="k">First seen</span><span title={head.group.first_seen}>{fullDate(head.group.first_seen)}</span></div>
             <div><span class="k">Last seen</span><span title={head.group.last_seen}>{fullDate(head.group.last_seen)}</span></div>
@@ -81,7 +83,7 @@
     {#if loading && events.length === 0}
       <Skeleton rows={4} />
     {:else if events.length === 0}
-      <Empty title="No occurrences">Nothing with this fingerprint in this project.</Empty>
+      <Empty title="No occurrences">Nothing in this group in this project.</Empty>
     {:else}
       {#each events as e, i (e.id)}
         <a class="ev" href="/events/{e.id}" onclick={link} in:rowIn={{ i }}>

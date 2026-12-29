@@ -55,7 +55,7 @@ struct PlayConsoleStatus: Decodable, Sendable, Equatable {
     }
 }
 
-/// An Android app whose Play Console activity goes into a BoopBoop project.
+/// An Android app whose Play Console activity goes into a Boop project.
 struct PlayConsoleApp: Decodable, Identifiable, Sendable, Equatable {
     enum Collector: String, CaseIterable, Sendable {
         case rtdn, reviews, reports, tracks

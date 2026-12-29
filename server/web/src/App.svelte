@@ -126,7 +126,7 @@
         {:else if route.name === 'event'}
           <EventDetail id={route.params.id} />
         {:else if route.name === 'group'}
-          <Group project={route.params.project} fingerprint={route.params.fingerprint} />
+          <Group project={route.params.project} groupKey={route.params.key} />
         {:else if route.name === 'projects'}
           <Projects />
         {:else if route.name === 'devices'}

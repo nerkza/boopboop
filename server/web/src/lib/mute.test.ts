@@ -5,7 +5,7 @@ import type { Event } from './api'
 const now = new Date('2026-11-26T12:00:00Z')
 const ev = (over: Partial<Event> = {}): Event => ({
   id: 'evt_1', project_id: 'prj_1', project_name: 'Uini', project_slug: 'uini', project_icon: 'circle:mint', source: 'ci', type: 'deploy',
-  level: 'error', title: 'Build failed', body: '', fingerprint: 'fp1', data: {}, occurred_at: '', created_at: '', silenced: false, read: false,
+  level: 'error', title: 'Build failed', body: '', fingerprint: 'fp1', group_key: 'fp1', data: {}, occurred_at: '', created_at: '', silenced: false, read: false,
   tags: { env: 'prod' }, ...over,
 })
 

@@ -1,7 +1,7 @@
 import os
 @preconcurrency import UserNotifications
 
-/// Runs before a push with `mutable-content` is shown. BoopBoop uses it to:
+/// Runs before a push with `mutable-content` is shown. Boop Boop uses it to:
 /// 1. turn the `actions` in the payload into real notification buttons (iOS only
 ///    shows buttons for categories registered ahead of time, and the labels are
 ///    per-event, so the category is registered here, just in time);

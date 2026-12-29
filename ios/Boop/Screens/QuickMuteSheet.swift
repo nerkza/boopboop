@@ -29,6 +29,20 @@ struct QuickMuteSheet: View {
         NavigationStack {
             Form {
                 if let event {
+                    Section {
+                        HStack(spacing: 12) {
+                            LevelGlyph(level: event.level, size: 20)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(event.displayTitle).font(DS.Text.rowTitle).foregroundStyle(DS.Colors.ink).lineLimit(2)
+                                HStack(spacing: 6) {
+                                    ProjectLogo(event: event, size: 16)
+                                    Text(event.projectName).font(DS.Text.small).foregroundStyle(DS.Colors.textMuted)
+                                }
+                            }
+                        }
+                        .padding(.vertical, DS.Space.s1)
+                        .accessibilityElement(children: .combine)
+                    }
                     eventTargets(event)
                     if draft.target == .titleContains {
                         Section("Title contains") {
@@ -51,7 +65,7 @@ struct QuickMuteSheet: View {
                         .lineLimit(1...3)
                 }
                 if let error {
-                    Section { Text(error).font(DS.Text.meta).foregroundStyle(DS.Colors.outageStrong) }
+                    Section { Text(error).font(DS.Text.meta).foregroundStyle(DS.Colors.danger) }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -123,7 +137,7 @@ struct QuickMuteSheet: View {
                 Text("Every event").foregroundStyle(DS.Colors.textMuted)
             case .level:
                 Picker("Level", selection: $draft.customLevel) {
-                    ForEach(Level.allCases) { l in Text(l.label).tag(l) }
+                    ForEach(Level.allCases) { l in Label(l.label, systemImage: l.symbol).tag(l) }
                 }
             default:
                 if draft.customField.supportsContains {
@@ -141,7 +155,7 @@ struct QuickMuteSheet: View {
             Picker("Project", selection: $draft.projectID) {
                 Text("All projects").tag(String?.none)
                 ForEach(store.projects) { p in
-                    Text(p.icon.isEmpty || ProjectIcon.parse(p.icon) != nil ? p.name : "\(p.icon) \(p.name)").tag(String?.some(p.id))
+                    Text(p.name).tag(String?.some(p.id))
                 }
             }
         }

@@ -12,10 +12,10 @@ describe('parseRoute', () => {
     expect(parseRoute('/?silenced=true')).toEqual({ name: 'inbox', params: {} })
     expect(parseRoute('/events/evt_1?x=1#top')).toEqual({ name: 'event', params: { id: 'evt_1' } })
   })
-  it('round-trips group paths with awkward fingerprints', () => {
+  it('round-trips group paths with awkward group keys', () => {
     const path = groupPath('prj_1', 'lib/a.ex:49 KeyError?')
     expect(path).toBe('/groups/prj_1/lib%2Fa.ex%3A49%20KeyError%3F')
-    expect(parseRoute(path)).toEqual({ name: 'group', params: { project: 'prj_1', fingerprint: 'lib/a.ex:49 KeyError?' } })
+    expect(parseRoute(path)).toEqual({ name: 'group', params: { project: 'prj_1', key: 'lib/a.ex:49 KeyError?' } })
     expect(parseRoute('/groups/prj_1').name).toBe('notfound')
   })
 })

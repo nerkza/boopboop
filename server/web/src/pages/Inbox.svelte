@@ -44,7 +44,7 @@
   let now = $state(new Date())
   let muteFor = $state<Event | null>(null)
   let markingAll = $state(false)
-  // Collapse repeats of the same fingerprint into one row. Remembered per browser.
+  // Collapse repeats of the same group key into one row. Remembered per browser.
   let grouped = $state(readGrouped())
   let requestSeq = 0
   let disposed = false
@@ -436,20 +436,20 @@
           <div class="group" in:soft>{g.label}</div>
           {#each g.items as e, i (e.id)}
             {@const repeats = e.group && e.group.count > 1 ? e.group : null}
-            {@const href = repeats ? groupPath(e.project_id, e.fingerprint) : `/events/${e.id}`}
+            {@const href = repeats ? groupPath(e.project_id, e.group_key) : `/events/${e.id}`}
             {@const reason = suppressedReason(e)}
             {@const vt = visibleTags(e.tags, L.showTags ? L.maxVisibleTags : 0)}
             <div class="ev" class:unread={!e.read} style="--accent: {projectAccent(e.project_color, e.project_icon)}" in:rowIn={{ i: gi * 4 + i }} animate:reorder>
               <span class="stripe" aria-hidden="true"></span>
               <div class="proj">
-                <ProjectIcon icon={e.project_icon} size={14} />
+                <ProjectIcon icon={e.project_icon} projectId={e.project_id} logo={e.project_logo_version} size={14} />
                 <span>{e.project_name}</span>
               </div>
               <div class="main">
                 <div class="title">
                   {#if !e.read}<span class="udot" aria-hidden="true"></span>{/if}
                   <a class="t" {href} onclick={(ev) => open(e, ev)}>{#if !e.read}<span class="sr-only">Unread: </span>{/if}{e.title}</a>
-                  {#if repeats}<span class="count" title="{repeats.count} occurrences of this fingerprint">×{repeats.count}</span>{/if}
+                  {#if repeats}<span class="count" title="{repeats.count} occurrences, {repeats.unread} unread">×{repeats.count}</span>{/if}
                   {#if L.density === 'compact' && L.showBody && e.body && !repeats}<span class="ibody">{e.body}</span>{/if}
                 </div>
                 {#if L.density !== 'compact'}

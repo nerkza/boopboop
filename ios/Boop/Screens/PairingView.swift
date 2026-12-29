@@ -50,10 +50,10 @@ struct PairingView: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: DS.Space.s5) {
             Spacer()
-            Text("Welcome to BoopBoop")
+            Text("Welcome to Boop Boop")
                 .font(DS.Text.title)
                 .foregroundStyle(DS.Colors.ink)
-            Text("BoopBoop connects directly to your self-hosted server. Nothing passes through anyone else.")
+            Text("Boop Boop connects straight to your own Boop server. Your events pass through no one else.")
                 .font(DS.Text.statusLine)
                 .foregroundStyle(DS.Colors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -71,7 +71,7 @@ struct PairingView: View {
                 Button("Enter details manually") { withAnimation { mode = .manual } }
                     .buttonStyle(.boopGhost)
             }
-            Text("Open your BoopBoop web UI, go to Devices, and tap Pair iPhone to show a code.")
+            Text("In the Boop web UI, open Devices and tap Pair iPhone to show a code.")
                 .font(DS.Text.caption)
                 .foregroundStyle(DS.Colors.textMuted)
                 .frame(maxWidth: .infinity)
@@ -154,7 +154,7 @@ struct PairingView: View {
                     .font(DS.Text.meta).foregroundStyle(DS.Colors.textSecondary).multilineTextAlignment(.center)
             }
             Spacer()
-            Text("Next, allow notifications so BoopBoop can reach you.")
+            Text("Next, allow notifications so Boop Boop can reach you.")
                 .font(DS.Text.caption).foregroundStyle(DS.Colors.textMuted)
             Button("Continue") {
                 Task {

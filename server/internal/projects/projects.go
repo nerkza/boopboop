@@ -49,6 +49,8 @@ type Project struct {
 	CooldownSeconds int    `json:"cooldown_seconds"`
 	CreatedAt       string `json:"created_at"`
 	UpdatedAt       string `json:"updated_at"`
+	// LogoVersion identifies the uploaded logo ("" = none); see SetLogo.
+	LogoVersion string `json:"logo_version"`
 }
 
 // Input is the writable subset of a project.
@@ -75,11 +77,14 @@ func New(db *sql.DB) *Store { return &Store{db: db} }
 
 const cols = `id, name, slug, icon, notify, min_level, created_at, updated_at, color, tags_json, push_sound, interruption_level, cooldown_seconds`
 
+// selectCols is cols plus the logo version, for reads.
+const selectCols = cols + `, COALESCE((SELECT version FROM project_logos WHERE project_id = projects.id), '')`
+
 func scan(row interface{ Scan(...any) error }) (Project, error) {
 	var p Project
 	var notify int
 	var tags string
-	err := row.Scan(&p.ID, &p.Name, &p.Slug, &p.Icon, &notify, &p.MinLevel, &p.CreatedAt, &p.UpdatedAt, &p.Color, &tags, &p.PushSound, &p.InterruptionLevel, &p.CooldownSeconds)
+	err := row.Scan(&p.ID, &p.Name, &p.Slug, &p.Icon, &notify, &p.MinLevel, &p.CreatedAt, &p.UpdatedAt, &p.Color, &tags, &p.PushSound, &p.InterruptionLevel, &p.CooldownSeconds, &p.LogoVersion)
 	p.Notify = notify == 1
 	if json.Unmarshal([]byte(tags), &p.Tags) != nil || p.Tags == nil {
 		p.Tags = []string{}
@@ -224,7 +229,7 @@ func (s *Store) Create(ctx context.Context, in Input) (Project, string, error) {
 
 // List returns every project, newest first.
 func (s *Store) List(ctx context.Context) ([]Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM projects ORDER BY created_at DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+selectCols+` FROM projects ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +247,7 @@ func (s *Store) List(ctx context.Context) ([]Project, error) {
 
 // Get returns a project by id.
 func (s *Store) Get(ctx context.Context, id string) (Project, error) {
-	p, err := scan(s.db.QueryRowContext(ctx, `SELECT `+cols+` FROM projects WHERE id = ?`, id))
+	p, err := scan(s.db.QueryRowContext(ctx, `SELECT `+selectCols+` FROM projects WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, ErrNotFound
 	}
@@ -258,7 +263,7 @@ func (s *Store) Count(ctx context.Context) (int, error) {
 
 // First returns the oldest project, or ErrNotFound when none exist.
 func (s *Store) First(ctx context.Context) (Project, error) {
-	p, err := scan(s.db.QueryRowContext(ctx, `SELECT `+cols+` FROM projects ORDER BY created_at ASC LIMIT 1`))
+	p, err := scan(s.db.QueryRowContext(ctx, `SELECT `+selectCols+` FROM projects ORDER BY created_at ASC LIMIT 1`))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, ErrNotFound
 	}
@@ -270,7 +275,7 @@ func (s *Store) Authenticate(ctx context.Context, rawKey string) (Project, error
 	if !auth.HasPrefix(rawKey, auth.PrefixProjectKey) {
 		return Project{}, ErrNotFound
 	}
-	p, err := scan(s.db.QueryRowContext(ctx, `SELECT `+cols+` FROM projects WHERE api_key_hash = ?`, auth.Hash(rawKey)))
+	p, err := scan(s.db.QueryRowContext(ctx, `SELECT `+selectCols+` FROM projects WHERE api_key_hash = ?`, auth.Hash(rawKey)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, ErrNotFound
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -270,5 +271,86 @@ func TestMigrate0006From0005(t *testing.T) {
 	var state string
 	if err := db.QueryRow(`SELECT report_sales_state_json FROM play_console_apps WHERE id = 'pca_1'`).Scan(&state); err != nil || state != "{}" {
 		t.Fatalf("report_sales_state_json = %q err=%v", state, err)
+	}
+}
+
+func TestMigrate0007From0006(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "boop.db")
+	raw, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(ON)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	old := fstest.MapFS{}
+	for _, name := range []string{"0001_initial.sql", "0002_silences.sql", "0003_actions_groups.sql", "0004_customization_muting_reads.sql", "0005_play_console.sql", "0006_play_sales_reconcile.sql"} {
+		b, err := migrations.FS.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[name] = &fstest.MapFile{Data: b}
+	}
+	if err := MigrateFS(ctx, raw, old); err != nil {
+		t.Fatal(err)
+	}
+	if columns(t, raw, "events")["group_key"] {
+		t.Fatal("0006 schema should not have group_key yet")
+	}
+	if _, err := raw.Exec(`INSERT INTO projects (id, name, slug, icon, api_key_hash, notify, min_level, created_at, updated_at) VALUES ('prj_1','Uini','uini','','h1',1,'info','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range [][4]string{
+		{"evt_1", "fp-1", "sentry", "error"},
+		{"evt_2", "", "petrolpal", "signup"},
+		{"evt_3", "", "", ""},
+	} {
+		if _, err := raw.Exec(`INSERT INTO events (id, project_id, fingerprint, source, type, title, occurred_at, created_at) VALUES (?, 'prj_1', ?, ?, ?, 'Title', 'x', 'x')`, ev[0], ev[1], ev[2], ev[3]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatalf("upgrade 0006->0007 failed: %v", err)
+	}
+	defer db.Close()
+	want := map[string]string{"evt_1": "fp-1", "evt_2": "petrolpal|signup|Title", "evt_3": "||Title"}
+	for id, w := range want {
+		var got string
+		if err := db.QueryRow(`SELECT group_key FROM events WHERE id = ?`, id).Scan(&got); err != nil || got != w {
+			t.Errorf("%s group_key = %q (%v), want %q", id, got, err, w)
+		}
+	}
+	if !columns(t, db, "project_logos")["version"] {
+		t.Fatal("project_logos missing after 0007")
+	}
+	var plan string
+	rows, err := db.Query(`EXPLAIN QUERY PLAN SELECT id FROM events WHERE project_id = 'prj_1' AND group_key = 'fp-1' ORDER BY created_at DESC LIMIT 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	rows.Close()
+	if !strings.Contains(plan, "events_group_key") {
+		t.Errorf("group lookup should use events_group_key:\n%s", plan)
+	}
+	// Deleting a project removes its logo (foreign keys are on).
+	if _, err := db.Exec(`INSERT INTO project_logos (project_id, content_type, data, version, updated_at) VALUES ('prj_1','image/png',x'00','v','x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM projects WHERE id = 'prj_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM project_logos`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("logo rows after project delete = %d (%v), want 0", n, err)
 	}
 }

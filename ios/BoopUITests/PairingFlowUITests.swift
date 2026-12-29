@@ -29,7 +29,7 @@ final class PairingFlowUITests: XCTestCase {
             app.buttons["Re-pair"].firstMatch.tap()
         }
 
-        XCTAssertTrue(app.staticTexts["Welcome to BoopBoop"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Welcome to Boop Boop"].waitForExistence(timeout: 5))
         app.buttons["Enter details manually"].firstMatch.tap()
 
         let serverField = app.textFields["https://boop.example.com"]

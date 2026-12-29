@@ -146,13 +146,19 @@ struct SilencesView: View {
 
 struct SilenceRow: View {
     let silence: Silence
+    @Environment(PreferencesStore.self) private var store
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Image(systemName: silence.fieldKind == .all ? "speaker.slash.fill" : "bell.slash.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(silence.active ? AnyShapeStyle(.tint) : AnyShapeStyle(DS.Colors.textInactive))
+                if let id = silence.projectID, let p = store.project(id: id) {
+                    ProjectLogo(project: p, size: 16)
+                } else {
+                    Image(systemName: silence.fieldKind == .all ? "speaker.slash.fill" : "bell.slash.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(silence.active ? AnyShapeStyle(.tint) : AnyShapeStyle(DS.Colors.textInactive))
+                        .frame(width: 16)
+                }
                 Text(silence.projectName ?? (silence.projectID == nil ? "All projects" : "Project"))
                     .font(DS.Text.caption)
                     .foregroundStyle(DS.Colors.textSecondary)

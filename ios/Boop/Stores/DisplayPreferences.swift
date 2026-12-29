@@ -30,27 +30,18 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 @Observable
 final class DisplayPreferences {
+    /// Row density. 2.0 also had "cards"; a stored "cards" now reads as comfortable.
     enum LayoutStyle: String, CaseIterable, Identifiable, Sendable {
-        /// One line per event.
+        /// One line per event: glyph, title, project logo, time.
         case compact
-        /// Two lines: meta + title (+ body preview).
+        /// Title, body line, project line and tags.
         case comfortable
-        /// Rounded cards with spacing.
-        case cards
 
         var id: String { rawValue }
         var label: String {
             switch self {
             case .compact: "Compact"
             case .comfortable: "Comfortable"
-            case .cards: "Cards"
-            }
-        }
-        var systemImage: String {
-            switch self {
-            case .compact: "list.bullet"
-            case .comfortable: "list.bullet.rectangle"
-            case .cards: "rectangle.grid.1x2"
             }
         }
     }
@@ -80,8 +71,6 @@ final class DisplayPreferences {
         static let layout = "boop.display.layout"
         static let body = "boop.display.showBody"
         static let tags = "boop.display.showTags"
-        static let source = "boop.display.showSource"
-        static let stripe = "boop.display.showStripe"
         static let timestamp = "boop.display.timestamp"
         static let maxTags = "boop.display.maxTags"
         static let accent = "boop.display.accent"
@@ -92,8 +81,6 @@ final class DisplayPreferences {
     var layoutStyle: LayoutStyle { didSet { defaults.set(layoutStyle.rawValue, forKey: Keys.layout) } }
     var showBodyPreview: Bool { didSet { defaults.set(showBodyPreview, forKey: Keys.body) } }
     var showTags: Bool { didSet { defaults.set(showTags, forKey: Keys.tags) } }
-    var showSource: Bool { didSet { defaults.set(showSource, forKey: Keys.source) } }
-    var showProjectColorStripe: Bool { didSet { defaults.set(showProjectColorStripe, forKey: Keys.stripe) } }
     var timestampStyle: TimestampStyle { didSet { defaults.set(timestampStyle.rawValue, forKey: Keys.timestamp) } }
     var maxVisibleTags: Int {
         didSet {
@@ -114,8 +101,6 @@ final class DisplayPreferences {
         layoutStyle = defaults.string(forKey: Keys.layout).flatMap(LayoutStyle.init(rawValue:)) ?? .comfortable
         showBodyPreview = defaults.object(forKey: Keys.body) as? Bool ?? true
         showTags = defaults.object(forKey: Keys.tags) as? Bool ?? true
-        showSource = defaults.object(forKey: Keys.source) as? Bool ?? true
-        showProjectColorStripe = defaults.object(forKey: Keys.stripe) as? Bool ?? true
         timestampStyle = defaults.string(forKey: Keys.timestamp).flatMap(TimestampStyle.init(rawValue:)) ?? .relative
         let tags = defaults.object(forKey: Keys.maxTags) as? Int ?? 3
         maxVisibleTags = min(max(tags, Self.tagRange.lowerBound), Self.tagRange.upperBound)
@@ -133,8 +118,6 @@ final class DisplayPreferences {
         layoutStyle = .comfortable
         showBodyPreview = true
         showTags = true
-        showSource = true
-        showProjectColorStripe = true
         timestampStyle = .relative
         maxVisibleTags = 3
         accentHex = Self.defaultAccentHex

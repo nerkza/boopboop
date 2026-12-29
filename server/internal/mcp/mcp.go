@@ -15,7 +15,6 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/chrisgreg/boop/server/internal/events"
-	"github.com/chrisgreg/boop/server/internal/events/levels"
 	"github.com/chrisgreg/boop/server/internal/projects"
 )
 
@@ -36,7 +35,7 @@ const (
 func NewServer(st Stores, version string) *sdk.Server {
 	s := sdk.NewServer(&sdk.Implementation{Name: "boop", Title: "Boop", Version: version}, &sdk.ServerOptions{
 		Instructions: "Boop is a self-hosted notification inbox: applications post events (deploys, errors, payments, cron results) and the owner gets a push. " +
-			"These tools are read-only. Events belong to a project; events sharing a fingerprint within a project are the same thing recurring. " +
+			"These tools are read-only. Events belong to a project; events sharing a group_key within a project are the same thing recurring. " +
 			"Timestamps are RFC 3339 in UTC. Start with list_projects, then list_events or search_events, and use get_event for full detail.",
 	})
 	t := &tools{st: st}
@@ -45,16 +44,16 @@ func NewServer(st Stores, version string) *sdk.Server {
 	sdk.AddTool(s, &sdk.Tool{Name: "list_projects", Title: "List projects", Annotations: ro,
 		Description: "List every project (an app or service that sends events), with its id and slug. Use the id or slug as the project argument of the other tools."}, t.listProjects)
 	sdk.AddTool(s, &sdk.Tool{Name: "list_events", Title: "List events", Annotations: ro,
-		Description: "List recent events newest first, optionally filtered by project, level, source, fingerprint and a since/until time window (RFC 3339). " +
-			"Set grouped=true to collapse repeated occurrences of the same fingerprint into one row with a count and first/last seen. " +
+		Description: "List recent events newest first, optionally filtered by project, level (one or a comma-separated list), source, fingerprint, group_key and a since/until time window (RFC 3339). " +
+			"Set grouped=true to collapse repeated occurrences of the same group_key into one row with a count, unread count and first/last seen. " +
 			"Results are summaries; call get_event for the full payload. Page with the returned next_cursor as the before argument."}, t.listEvents)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_event", Title: "Get event", Annotations: ro,
 		Description: "Fetch one event by id with its complete data payload (exception, stacktrace, tags, context, breadcrumbs and anything else the sender attached) and actions."}, t.getEvent)
 	sdk.AddTool(s, &sdk.Tool{Name: "search_events", Title: "Search events", Annotations: ro,
 		Description: "Case-insensitive substring search across event titles, bodies, sources, fingerprints and data payloads, newest first. Combine with project, level and since/until to narrow it down."}, t.searchEvents)
 	sdk.AddTool(s, &sdk.Tool{Name: "get_event_group", Title: "Get event group", Annotations: ro,
-		Description: "Everything about one recurring event: the occurrences that share a fingerprint within a project, newest first, with the count and first/last seen. " +
-			"Use the fingerprint from list_events (grouped) or an event."}, t.getEventGroup)
+		Description: "Everything about one recurring event: the occurrences that share a group_key (or a fingerprint) within a project, newest first, with the count and first/last seen. " +
+			"Use the group_key from list_events (grouped) or an event."}, t.getEventGroup)
 	return s
 }
 
@@ -107,13 +106,14 @@ func (t *tools) listProjects(ctx context.Context, _ *sdk.CallToolRequest, _ List
 
 type ListEventsIn struct {
 	Project     string `json:"project,omitempty" jsonschema:"project id or slug; omit for all projects"`
-	Level       string `json:"level,omitempty" jsonschema:"one of info, success, warning, error, critical"`
+	Level       string `json:"level,omitempty" jsonschema:"one of info, success, warning, error, critical, or a comma-separated list such as error,critical"`
 	Source      string `json:"source,omitempty" jsonschema:"exact source, e.g. error_tracker or github_actions"`
 	Fingerprint string `json:"fingerprint,omitempty" jsonschema:"only occurrences with this exact fingerprint"`
+	GroupKey    string `json:"group_key,omitempty" jsonschema:"only occurrences with this exact group_key (use with project)"`
 	Since       string `json:"since,omitempty" jsonschema:"RFC 3339 timestamp; only events received at or after this time"`
 	Until       string `json:"until,omitempty" jsonschema:"RFC 3339 timestamp; only events received before this time"`
 	Silenced    *bool  `json:"silenced,omitempty" jsonschema:"true for only silenced events, false for only pushed ones; omit for both"`
-	Grouped     bool   `json:"grouped,omitempty" jsonschema:"collapse repeats of the same fingerprint into one row with a count"`
+	Grouped     bool   `json:"grouped,omitempty" jsonschema:"collapse repeats of the same group_key into one row with a count"`
 	Before      string `json:"before,omitempty" jsonschema:"cursor from a previous call's next_cursor"`
 	Limit       int    `json:"limit,omitempty" jsonschema:"1-100, default 25"`
 }
@@ -121,7 +121,7 @@ type ListEventsIn struct {
 type SearchEventsIn struct {
 	Query   string `json:"query" jsonschema:"text to look for (case-insensitive substring)"`
 	Project string `json:"project,omitempty" jsonschema:"project id or slug; omit for all projects"`
-	Level   string `json:"level,omitempty" jsonschema:"one of info, success, warning, error, critical"`
+	Level   string `json:"level,omitempty" jsonschema:"one of info, success, warning, error, critical, or a comma-separated list such as error,critical"`
 	Since   string `json:"since,omitempty" jsonschema:"RFC 3339 timestamp; only events received at or after this time"`
 	Until   string `json:"until,omitempty" jsonschema:"RFC 3339 timestamp; only events received before this time"`
 	Before  string `json:"before,omitempty" jsonschema:"cursor from a previous call's next_cursor"`
@@ -139,13 +139,14 @@ type EventSummary struct {
 	Source      string            `json:"source,omitempty"`
 	Type        string            `json:"type,omitempty"`
 	Fingerprint string            `json:"fingerprint,omitempty"`
+	GroupKey    string            `json:"group_key,omitempty" jsonschema:"what grouped listings collapse on: the sender's group_key, else the fingerprint, else source|type|title"`
 	ExternalID  string            `json:"external_id,omitempty"`
 	OccurredAt  string            `json:"occurred_at"`
 	CreatedAt   string            `json:"created_at" jsonschema:"when the server received it"`
 	Silenced    bool              `json:"silenced,omitempty"`
 	DataKeys    []string          `json:"data_keys,omitempty" jsonschema:"top-level keys present in the data payload (fetch with get_event)"`
 	Actions     []events.Action   `json:"actions,omitempty"`
-	Group       *events.GroupInfo `json:"group,omitempty" jsonschema:"present in grouped listings: how many times this fingerprint occurred and when"`
+	Group       *events.GroupInfo `json:"group,omitempty" jsonschema:"present in grouped listings: how many times this group_key occurred, how many are unread, and when"`
 }
 
 type EventsOut struct {
@@ -154,7 +155,7 @@ type EventsOut struct {
 }
 
 func (t *tools) listEvents(ctx context.Context, _ *sdk.CallToolRequest, in ListEventsIn) (*sdk.CallToolResult, EventsOut, error) {
-	f := events.Filter{ProjectID: in.Project, Level: in.Level, Source: in.Source, Fingerprint: in.Fingerprint, Since: in.Since, Until: in.Until,
+	f := events.Filter{ProjectID: in.Project, Level: in.Level, Source: in.Source, Fingerprint: in.Fingerprint, GroupKey: in.GroupKey, Since: in.Since, Until: in.Until,
 		Silenced: in.Silenced, Grouped: in.Grouped, Before: in.Before, Limit: in.Limit}
 	return t.list(ctx, f)
 }
@@ -168,8 +169,9 @@ func (t *tools) searchEvents(ctx context.Context, _ *sdk.CallToolRequest, in Sea
 }
 
 func (t *tools) list(ctx context.Context, f events.Filter) (*sdk.CallToolResult, EventsOut, error) {
-	if f.Level != "" && !levels.Valid(f.Level) {
-		return nil, EventsOut{}, fmt.Errorf("level must be one of %s", strings.Join(levels.All, ", "))
+	var err error
+	if f.Level, err = events.ParseLevels(f.Level); err != nil {
+		return nil, EventsOut{}, err
 	}
 	if f.Limit <= 0 {
 		f.Limit = DefaultLimit
@@ -190,7 +192,7 @@ func (t *tools) list(ctx context.Context, f events.Filter) (*sdk.CallToolResult,
 
 func summarise(e events.Event) EventSummary {
 	s := EventSummary{ID: e.ID, Project: e.ProjectName, ProjectID: e.ProjectID, Level: e.Level, Title: e.Title, Body: e.Body, Source: e.Source, Type: e.Type,
-		Fingerprint: e.Fingerprint, ExternalID: e.ExternalID, OccurredAt: e.OccurredAt, CreatedAt: e.CreatedAt, Silenced: e.Silenced, Actions: e.Actions, Group: e.Group}
+		Fingerprint: e.Fingerprint, GroupKey: e.GroupKey, ExternalID: e.ExternalID, OccurredAt: e.OccurredAt, CreatedAt: e.CreatedAt, Silenced: e.Silenced, Actions: e.Actions, Group: e.Group}
 	var data map[string]json.RawMessage
 	if json.Unmarshal(e.Data, &data) == nil {
 		for k := range data {
@@ -232,7 +234,8 @@ func full(e events.Event) EventOut {
 
 type GetEventGroupIn struct {
 	Project     string `json:"project" jsonschema:"project id or slug"`
-	Fingerprint string `json:"fingerprint" jsonschema:"the fingerprint shared by the occurrences"`
+	GroupKey    string `json:"group_key,omitempty" jsonschema:"the group_key shared by the occurrences (preferred)"`
+	Fingerprint string `json:"fingerprint,omitempty" jsonschema:"the fingerprint shared by the occurrences, when group_key is not given"`
 	Since       string `json:"since,omitempty" jsonschema:"RFC 3339 timestamp; only occurrences received at or after this time"`
 	Until       string `json:"until,omitempty" jsonschema:"RFC 3339 timestamp; only occurrences received before this time"`
 	Before      string `json:"before,omitempty" jsonschema:"cursor from a previous call's next_cursor"`
@@ -243,6 +246,7 @@ type EventGroupOut struct {
 	Project     string         `json:"project"`
 	ProjectID   string         `json:"project_id"`
 	Fingerprint string         `json:"fingerprint"`
+	GroupKey    string         `json:"group_key"`
 	Count       int            `json:"count" jsonschema:"total occurrences in the window"`
 	FirstSeen   string         `json:"first_seen,omitempty"`
 	LastSeen    string         `json:"last_seen,omitempty"`
@@ -252,9 +256,12 @@ type EventGroupOut struct {
 }
 
 func (t *tools) getEventGroup(ctx context.Context, _ *sdk.CallToolRequest, in GetEventGroupIn) (*sdk.CallToolResult, EventGroupOut, error) {
-	in.Project, in.Fingerprint = strings.TrimSpace(in.Project), strings.TrimSpace(in.Fingerprint)
-	if in.Project == "" || in.Fingerprint == "" {
-		return nil, EventGroupOut{}, errors.New("project and fingerprint are required")
+	in.Project, in.Fingerprint, in.GroupKey = strings.TrimSpace(in.Project), strings.TrimSpace(in.Fingerprint), strings.TrimSpace(in.GroupKey)
+	if in.Project == "" || (in.Fingerprint == "" && in.GroupKey == "") {
+		return nil, EventGroupOut{}, errors.New("project and group_key (or fingerprint) are required")
+	}
+	if in.GroupKey != "" {
+		in.Fingerprint = "" // group_key wins
 	}
 	if in.Limit <= 0 {
 		in.Limit = DefaultLimit
@@ -263,21 +270,24 @@ func (t *tools) getEventGroup(ctx context.Context, _ *sdk.CallToolRequest, in Ge
 		in.Limit = MaxLimit
 	}
 	// One grouped row gives the count and window; then the occurrences.
-	head, err := t.st.Events.List(ctx, events.Filter{ProjectID: in.Project, Fingerprint: in.Fingerprint, Since: in.Since, Until: in.Until, Grouped: true, Limit: 1})
+	head, err := t.st.Events.List(ctx, events.Filter{ProjectID: in.Project, Fingerprint: in.Fingerprint, GroupKey: in.GroupKey, Since: in.Since, Until: in.Until, Grouped: true, Limit: 1})
 	if err != nil {
 		return nil, EventGroupOut{}, err
 	}
 	if len(head.Events) == 0 {
+		if in.GroupKey != "" {
+			return nil, EventGroupOut{}, fmt.Errorf("no events with group_key %q in project %q", in.GroupKey, in.Project)
+		}
 		return nil, EventGroupOut{}, fmt.Errorf("no events with fingerprint %q in project %q", in.Fingerprint, in.Project)
 	}
 	latest := head.Events[0]
-	out := EventGroupOut{Project: latest.ProjectName, ProjectID: latest.ProjectID, Fingerprint: latest.Fingerprint, Occurrences: []EventSummary{}}
+	out := EventGroupOut{Project: latest.ProjectName, ProjectID: latest.ProjectID, Fingerprint: latest.Fingerprint, GroupKey: latest.GroupKey, Occurrences: []EventSummary{}}
 	if latest.Group != nil {
 		out.Count, out.FirstSeen, out.LastSeen = latest.Group.Count, latest.Group.FirstSeen, latest.Group.LastSeen
 	}
 	l := full(latest)
 	out.Latest = &l
-	page, err := t.st.Events.List(ctx, events.Filter{ProjectID: in.Project, Fingerprint: in.Fingerprint, Since: in.Since, Until: in.Until, Before: in.Before, Limit: in.Limit})
+	page, err := t.st.Events.List(ctx, events.Filter{ProjectID: in.Project, Fingerprint: in.Fingerprint, GroupKey: in.GroupKey, Since: in.Since, Until: in.Until, Before: in.Before, Limit: in.Limit})
 	if err != nil {
 		return nil, EventGroupOut{}, err
 	}

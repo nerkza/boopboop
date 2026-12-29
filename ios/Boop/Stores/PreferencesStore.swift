@@ -14,6 +14,11 @@ struct LevelPalette: Sendable, Equatable {
     func strong(_ level: Level) -> Color {
         overrides[level.rawValue].flatMap { Color(hexString: $0.strong) } ?? level.strong
     }
+
+    /// The glyph colour: a custom strong colour when one is set, else the default glyph shade.
+    func glyph(_ level: Level) -> Color {
+        overrides[level.rawValue].flatMap { Color(hexString: $0.strong) } ?? level.glyph
+    }
 }
 
 extension EnvironmentValues {
@@ -32,6 +37,12 @@ final class PreferencesStore {
     private(set) var tags: [TagCount] = []
     private(set) var unreadCount = 0
     private(set) var unreadByProject: [String: Int] = [:]
+    /// Unread events per level. Empty until a v2.1 server answers.
+    private(set) var unreadByLevel: [Level: Int] = [:]
+    /// True once the server sent `by_level` in its unread counts: a v2.1 server.
+    /// A v2.0 server keeps the level filter single-select, the chips without counts
+    /// and the logo section hidden (see `apply(_:)`).
+    private(set) var supportsV21 = false
     var lastError: String?
 
     /// Sets the app icon badge. Tests replace it.
@@ -66,10 +77,15 @@ final class PreferencesStore {
         if let styles { tagStyles = styles }
         if let projects { self.projects = projects.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } }
         if let tags { self.tags = tags }
-        if let unread {
-            unreadByProject = unread.byProject
-            setUnread(unread.unreadCount)
-        }
+        if let unread { apply(unread) }
+    }
+
+    /// Takes in an unread-count reply; a missing `by_level` marks a v2.0 server.
+    func apply(_ unread: APIClient.UnreadCounts) {
+        unreadByProject = unread.byProject
+        unreadByLevel = unread.byLevel ?? [:]
+        supportsV21 = unread.byLevel != nil
+        setUnread(unread.unreadCount)
     }
 
     func refreshProjects(_ client: APIClient, expectedGeneration: Int? = nil) async {
@@ -91,8 +107,7 @@ final class PreferencesStore {
         guard gen == generation else { return }
         guard let u = try? await client.unreadCount() else { return }
         guard gen == generation, !Task.isCancelled else { return }
-        unreadByProject = u.byProject
-        setUnread(u.unreadCount)
+        apply(u)
     }
 
     /// Updates the count and the app icon badge only when the pairing
@@ -130,6 +145,8 @@ final class PreferencesStore {
         projects = []
         tags = []
         unreadByProject = [:]
+        unreadByLevel = [:]
+        supportsV21 = false
         lastError = nil
         setUnread(0)
     }

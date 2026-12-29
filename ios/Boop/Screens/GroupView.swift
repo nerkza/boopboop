@@ -1,19 +1,39 @@
 import SwiftUI
 
-/// Navigation target for the occurrences of one fingerprint within a project.
+/// Navigation target for the occurrences of one grouped row: its `group_key`
+/// within the project (v2.1), or its fingerprint (v2.0 server).
 struct GroupRoute: Hashable {
     let projectID: String
     let projectName: String
     let projectIcon: String
+    let projectColor: String
+    let projectLogoVersion: String
+    let drillDown: GroupDrillDown
     let fingerprint: String
+    let level: Level
+    /// The cleaned title of the grouped row.
     let title: String
 
     init(event: Event) {
         projectID = event.projectID
         projectName = event.projectName
         projectIcon = event.projectIcon
+        projectColor = event.projectColor
+        projectLogoVersion = event.projectLogoVersion
+        drillDown = event.drillDown
         fingerprint = event.fingerprint
-        title = event.title
+        level = event.level
+        title = event.displayTitle
+    }
+
+    /// The listing filter for this group's occurrences.
+    func query(grouped: Bool = false, before: String? = nil, limit: Int = 50) -> APIClient.EventQuery {
+        var q = APIClient.EventQuery(project: projectID, grouped: grouped, before: before, limit: limit)
+        switch drillDown {
+        case .groupKey(let key): q.groupKey = key
+        case .fingerprint(let fp): q.fingerprint = fp
+        }
+        return q
     }
 }
 
@@ -33,8 +53,8 @@ final class GroupModel {
         error = nil
         defer { if isCurrentPairing() { loading = false } }
         do {
-            async let headPage = client.events(project: route.projectID, fingerprint: route.fingerprint, grouped: true, limit: 1)
-            async let page = client.events(project: route.projectID, fingerprint: route.fingerprint)
+            async let headPage = client.events(route.query(grouped: true, limit: 1))
+            async let page = client.events(route.query())
             let h = try await headPage.events.first
             let p = try await page
             guard isCurrentPairing(), !Task.isCancelled else { return }
@@ -54,7 +74,7 @@ final class GroupModel {
         loadingMore = true
         defer { if isCurrentPairing() { loadingMore = false } }
         do {
-            let page = try await client.events(project: route.projectID, fingerprint: route.fingerprint, before: cursor)
+            let page = try await client.events(route.query(before: cursor))
             guard isCurrentPairing(), !Task.isCancelled else { return }
             let known = Set(events.map(\.id))
             withAnimation(DS.Motion.settle) {
@@ -68,32 +88,35 @@ final class GroupModel {
     }
 }
 
-/// Every occurrence of a fingerprint, newest first. Pushed from a grouped inbox row.
+/// Every occurrence of a grouped row, newest first. Pushed from a grouped inbox row.
 struct GroupView: View {
     @Environment(AppSession.self) private var session
     @Environment(PreferencesStore.self) private var store
+    @Environment(\.levelPalette) private var palette
     let route: GroupRoute
     @Binding var selected: EventRoute?
+    /// Changes when the detail sheet closes: reload the occurrences and counts.
+    var reloadToken = 0
+    /// Receives the fresh grouped row after each reload, for the inbox list.
+    var onHead: (Event) -> Void = { _ in }
     @State private var model = GroupModel()
 
     var body: some View {
         List {
             Section {
                 header
-                    .listRowInsets(EdgeInsets(top: 4, leading: DS.Space.s4, bottom: 8, trailing: DS.Space.s4))
+                    .listRowInsets(EdgeInsets(top: DS.Space.s2, leading: DS.Space.s4, bottom: DS.Space.s4, trailing: DS.Space.s4))
                     .listRowSeparator(.hidden)
                     .listRowBackground(DS.Colors.bg)
             }
             Section {
                 if let error = model.error, model.events.isEmpty {
-                    VStack(spacing: DS.Space.s3) {
-                        Notice(tone: .bad, text: error)
-                        Button("Retry") { Task { await reload() } }.buttonStyle(.boopGhost)
-                    }
-                    .listRowBackground(DS.Colors.bg)
-                    .listRowSeparator(.hidden)
+                    EmptyState(title: "Can't load the occurrences", message: error, systemImage: "wifi.exclamationmark",
+                               actionTitle: "Try again", action: { Task { await reload() } })
+                        .listRowBackground(DS.Colors.bg)
+                        .listRowSeparator(.hidden)
                 } else if model.events.isEmpty && !model.loading {
-                    EmptyState(title: "No occurrences", message: "Nothing with this fingerprint in this project.", systemImage: "square.stack.3d.up.slash")
+                    EmptyState(title: "No occurrences", message: "Nothing in this group any more.", systemImage: "square.stack.3d.up.slash")
                         .listRowBackground(DS.Colors.bg)
                         .listRowSeparator(.hidden)
                 }
@@ -101,17 +124,17 @@ struct GroupView: View {
                     Button {
                         selected = EventRoute(id: event.id, summary: nil)
                     } label: {
-                        OccurrenceRow(event: event)
+                        OccurrenceRow(event: event, groupTitle: route.title)
                     }
                     .buttonStyle(RowButtonStyle())
                     .listRowInsets(EdgeInsets(top: 0, leading: DS.Space.s4, bottom: 0, trailing: DS.Space.s4))
                     .listRowSeparatorTint(DS.Colors.borderHairline)
-                    .listRowBackground(DS.Colors.bg)
+                    .listRowBackground(event.level == .critical ? palette.glyph(.critical).opacity(0.10) : DS.Colors.bg)
                 }
                 if model.cursor != nil {
                     HStack {
                         Spacer()
-                        ProgressView().tint(DS.Colors.accent)
+                        ProgressView()
                         Spacer()
                     }
                     .listRowBackground(DS.Colors.bg)
@@ -125,81 +148,144 @@ struct GroupView: View {
                 }
             } header: {
                 Text("Occurrences")
-                    .font(DS.Text.caption)
-                    .foregroundStyle(DS.Colors.textFaint)
+                    .font(DS.Text.small)
+                    .foregroundStyle(DS.Colors.textMuted)
                     .textCase(nil)
+                    .accessibilityAddTraits(.isHeader)
             }
         }
         .listStyle(.plain)
+        .listSectionSpacing(0)
         .scrollContentBackground(.hidden)
         .background(DS.Colors.bg)
-        .navigationTitle(route.title)
+        .navigationTitle(route.projectName)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await reload() }
         .task { await reload() }
+        .onChange(of: reloadToken) { Task { await reload() } }
+    }
+
+    private var level: Level { model.head?.level ?? route.level }
+
+    /// The id that the group's occurrences share: the group key, else the fingerprint.
+    private var groupID: String {
+        switch route.drillDown {
+        case .groupKey(let key): key
+        case .fingerprint(let fp): fp
+        }
     }
 
     private var header: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    ProjectIcon(icon: route.projectIcon, size: 14)
-                    Text(route.projectName).font(DS.Text.meta).foregroundStyle(DS.Colors.textSecondary)
-                    if let h = model.head {
-                        Text("·").foregroundStyle(DS.Colors.textFaint)
-                        LevelBadge(level: h.level)
+        VStack(alignment: .leading, spacing: DS.Space.s3) {
+            HStack(spacing: 8) {
+                LevelBadge(level: level, size: 16)
+                Spacer()
+                HStack(spacing: 6) {
+                    ProjectLogo(projectID: route.projectID, version: route.projectLogoVersion, icon: route.projectIcon, color: route.projectColor, size: 16)
+                    Text(route.projectName).font(DS.Text.small).foregroundStyle(DS.Colors.textMuted)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(route.title)
+                    .font(DS.Text.metric)
+                    .foregroundStyle(DS.Colors.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let g = model.head?.group, g.count > 1 { CountPill(count: g.count) }
+            }
+            if let g = model.head?.group {
+                Grid(alignment: .leading, horizontalSpacing: DS.Space.s4, verticalSpacing: 4) {
+                    GridRow {
+                        Text("First seen").foregroundStyle(DS.Colors.textMuted)
+                        Text(Formatting.full(g.firstSeen)).foregroundStyle(DS.Colors.ink).monospacedDigit()
+                    }
+                    GridRow {
+                        Text("Last seen").foregroundStyle(DS.Colors.textMuted)
+                        Text(Formatting.full(g.lastSeen)).foregroundStyle(DS.Colors.ink).monospacedDigit()
+                    }
+                    if let unread = g.unread, unread > 0 {
+                        GridRow {
+                            Text("Unread").foregroundStyle(DS.Colors.textMuted)
+                            Text("\(unread) of \(g.count)").foregroundStyle(DS.Colors.ink).monospacedDigit()
+                        }
                     }
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(route.title).font(DS.Text.metric).foregroundStyle(DS.Colors.ink)
-                    if let g = model.head?.group { CountPill(count: g.count) }
-                }
-                if let g = model.head?.group {
-                    Text(Formatting.seenRange(g)).font(DS.Text.statusLine).foregroundStyle(DS.Colors.textSecondary)
-                }
-                Rectangle().fill(DS.Colors.borderHairline).frame(height: 1).padding(.vertical, 6)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 12) {
-                    Fact(label: "Fingerprint", value: route.fingerprint, mono: true)
-                    if let g = model.head?.group {
-                        Fact(label: "First seen", value: Formatting.full(g.firstSeen))
-                        Fact(label: "Last seen", value: Formatting.full(g.lastSeen))
-                    }
-                }
+                .font(DS.Text.meta)
+            }
+            if !groupID.isEmpty {
+                Text(groupID)
+                    .font(DS.Text.code)
+                    .foregroundStyle(DS.Colors.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
             }
         }
+        .padding(DS.Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(level == .critical ? palette.glyph(.critical).opacity(0.10) : DS.Colors.surface,
+                    in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous).stroke(DS.Colors.borderHairline, lineWidth: 1))
     }
 
     private func reload() async {
         guard let client = session.client else { return }
         let gen = store.generation
         await model.refresh(client, route: route, isCurrentPairing: { store.generation == gen })
+        guard gen == store.generation else { return }
+        if let head = model.head { onHead(head) }
+        await store.refreshUnread(client, expectedGeneration: gen)
     }
 }
 
+/// One occurrence: its time, title, body and tags, so each sign-up's surface is visible.
 struct OccurrenceRow: View {
     let event: Event
+    var groupTitle = ""
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    LevelBadge(level: event.level)
-                    if event.silenced {
-                        Text("· silenced").font(DS.Text.caption).foregroundStyle(DS.Colors.textInactive)
-                    }
-                }
-                Text(event.title).font(DS.Text.rowTitle).foregroundStyle(DS.Colors.ink).lineLimit(1)
+            LevelGlyph(level: event.level, size: 18)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(event.displayTitle)
+                    .font(event.isUnread ? .figtree(15, .bold) : .figtree(15, .medium))
+                    .foregroundStyle(event.isUnread ? DS.Colors.ink : DS.Colors.textSecondary)
+                    .lineLimit(2)
                 if !event.body.isEmpty {
-                    Text(event.body).font(DS.Text.meta).foregroundStyle(DS.Colors.textMuted).lineLimit(2)
+                    Text(event.body).font(DS.Text.meta).foregroundStyle(DS.Colors.textSecondary).lineLimit(2)
+                }
+                let tags = event.rowTags
+                if event.surface != nil || !tags.isEmpty {
+                    FlowLayout(spacing: 4) {
+                        if let s = event.surface {
+                            SurfaceBadge(surface: s)
+                                .font(DS.Text.caption)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(DS.Colors.accentTint, in: Capsule())
+                        }
+                        ForEach(tags.prefix(6)) { t in TagPill(key: t.key, value: t.value, compact: true) }
+                    }
+                    .padding(.top, 4)
+                }
+                if event.suppressionText != nil {
+                    Label("Not pushed", systemImage: "bell.slash")
+                        .font(DS.Text.caption)
+                        .foregroundStyle(DS.Colors.textMuted)
+                        .padding(.top, 2)
                 }
             }
             Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 3) {
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(Formatting.clock(event.createdAt)).font(DS.Text.small).foregroundStyle(DS.Colors.ink).monospacedDigit()
                 Text(Formatting.relative(event.createdAt)).font(DS.Text.caption).foregroundStyle(DS.Colors.textMuted).monospacedDigit()
-                Text(Formatting.clock(event.createdAt)).font(DS.Text.caption).foregroundStyle(DS.Colors.textFaint).monospacedDigit()
             }
         }
         .padding(.vertical, 12)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(event.isUnread ? "Unread" : "")
     }
 }

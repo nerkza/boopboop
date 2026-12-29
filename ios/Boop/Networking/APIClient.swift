@@ -15,7 +15,7 @@ struct APIError: Error, LocalizedError, Sendable, Equatable {
     var isUnreachable: Bool { status == 0 }
 }
 
-/// Typed client for the BoopBoop API. Stateless; the session owns the base URL and credential.
+/// Typed client for the Boop API. Stateless; the session owns the base URL and credential.
 struct APIClient: Sendable {
     let baseURL: URL
     var credential: String?
@@ -61,10 +61,13 @@ struct APIClient: Sendable {
     /// Filters for `GET /api/v1/events`. Empty values are left out of the query.
     struct EventQuery: Sendable, Equatable {
         var project: String?
-        var level: Level?
+        /// One level, or several on a v2.1 server (sent as "error,critical").
+        var levels: Set<Level> = []
         var source: String?
         var type: String?
         var fingerprint: String?
+        /// Exact group key (v2.1, with `project`): the occurrences of one grouped row.
+        var groupKey: String?
         /// Each entry is "key=value" (exact) or "key" (present).
         var tags: [String] = []
         /// true = unread only, false = read only, nil = both.
@@ -81,10 +84,11 @@ struct APIClient: Sendable {
                 if let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty { items.append(.init(name: name, value: v)) }
             }
             add("project", project)
-            add("level", level?.rawValue)
+            add("level", Level.queryValue(levels))
             add("source", source)
             add("type", type)
             add("fingerprint", fingerprint)
+            add("group_key", groupKey)
             for t in tags { add("tag", t) }
             if let unread { items.append(.init(name: "unread", value: unread ? "true" : "false")) }
             add("q", query)
@@ -99,7 +103,7 @@ struct APIClient: Sendable {
     }
 
     func events(project: String? = nil, level: Level? = nil, fingerprint: String? = nil, grouped: Bool = false, before: String? = nil, limit: Int = 50) async throws -> EventPage {
-        try await events(EventQuery(project: project, level: level, fingerprint: fingerprint, grouped: grouped, before: before, limit: limit))
+        try await events(EventQuery(project: project, levels: level.map { [$0] } ?? [], fingerprint: fingerprint, grouped: grouped, before: before, limit: limit))
     }
 
     func event(id: String) async throws -> Event {
@@ -123,19 +127,47 @@ struct APIClient: Sendable {
     struct UnreadCounts: Decodable, Sendable {
         let unreadCount: Int
         let byProject: [String: Int]
-        enum CodingKeys: String, CodingKey { case unreadCount = "unread_count"; case byProject = "by_project" }
+        /// Unread events per level. nil means a v2.0 server: the app then keeps
+        /// level filters single-select, hides chip counts and the logo section.
+        let byLevel: [Level: Int]?
+        enum CodingKeys: String, CodingKey { case unreadCount = "unread_count"; case byProject = "by_project"; case byLevel = "by_level" }
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             unreadCount = try c.decodeIfPresent(Int.self, forKey: .unreadCount) ?? 0
             byProject = try c.decodeIfPresent([String: Int].self, forKey: .byProject) ?? [:]
+            if let raw = try? c.decodeIfPresent([String: Int].self, forKey: .byLevel) {
+                var out: [Level: Int] = [:]
+                for l in Level.allCases { out[l] = raw[l.rawValue] ?? 0 }
+                byLevel = out
+            } else {
+                byLevel = nil
+            }
         }
     }
 
     struct ReadAllFilter: Encodable, Sendable, Equatable {
         var projectID: String?
-        var level: Level?
+        /// One level, or a comma-separated list on a v2.1 server.
+        var level: String?
+        /// Marks one group read (v2.1); needs `projectID`.
+        var groupKey: String?
         var before: String?
-        enum CodingKeys: String, CodingKey { case level, before; case projectID = "project_id" }
+        enum CodingKeys: String, CodingKey { case level, before; case projectID = "project_id"; case groupKey = "group_key" }
+
+        init(projectID: String? = nil, levels: Set<Level> = [], groupKey: String? = nil, before: String? = nil) {
+            self.projectID = projectID
+            self.level = Level.queryValue(levels)
+            self.groupKey = groupKey
+            self.before = before
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(projectID, forKey: .projectID)
+            try c.encodeIfPresent(level, forKey: .level)
+            try c.encodeIfPresent(groupKey, forKey: .groupKey)
+            try c.encodeIfPresent(before, forKey: .before)
+        }
     }
 
     func markRead(id: String) async throws -> ReadState {
@@ -171,6 +203,22 @@ struct APIClient: Sendable {
 
     func updateProject(id: String, _ update: ProjectUpdate) async throws -> Project {
         try await request("PATCH", "/api/v1/projects/\(id)", body: update)
+    }
+
+    /// `GET /api/v1/projects/{id}/logo?v=<version>`: the logo bytes (PNG or JPEG).
+    func projectLogo(id: String, version: String) async throws -> Data {
+        try await raw("GET", "/api/v1/projects/\(id)/logo", query: [.init(name: "v", value: version)])
+    }
+
+    /// Stores a PNG or JPEG (at most 512 KiB and 1024 x 1024) as the project's logo.
+    func setProjectLogo(id: String, data: Data, contentType: String) async throws -> Project {
+        let d = try await raw("PUT", "/api/v1/projects/\(id)/logo", body: data, contentType: contentType)
+        return try decode(Project.self, d, status: 200)
+    }
+
+    func deleteProjectLogo(id: String) async throws -> Project {
+        let d = try await raw("DELETE", "/api/v1/projects/\(id)/logo")
+        return try decode(Project.self, d, status: 200)
     }
 
     // MARK: Silences
@@ -234,6 +282,22 @@ struct APIClient: Sendable {
     private struct ServerError: Decodable { let error: String; let message: String }
 
     private func request<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = [], body: (any Encodable & Sendable)? = nil, auth: Bool = true) async throws -> T {
+        let encoded = try body.map { try JSONEncoder().encode($0) }
+        let data = try await raw(method, path, query: query, body: encoded, contentType: encoded == nil ? nil : "application/json", auth: auth)
+        if T.self == Empty.self { return Empty() as! T }
+        return try decode(T.self, data, status: 200)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ data: Data, status: Int) throws -> T {
+        do {
+            return try Self.decoder.decode(T.self, from: data)
+        } catch {
+            throw APIError(status: status, code: "decode", message: "Unexpected response from server")
+        }
+    }
+
+    /// Sends a request and returns the body of a 2xx reply. Other replies throw an `APIError`.
+    private func raw(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, contentType: String? = nil, auth: Bool = true) async throws -> Data {
         var comps = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { comps.queryItems = query }
         var req = URLRequest(url: comps.url!)
@@ -242,8 +306,8 @@ struct APIClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if auth, let credential { req.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization") }
         if let body {
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONEncoder().encode(body)
+            req.setValue(contentType ?? "application/octet-stream", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
         }
         let data: Data
         let response: URLResponse
@@ -259,12 +323,7 @@ struct APIClient: Sendable {
             }
             throw APIError(status: status, code: "http_\(status)", message: "Request failed (\(status))")
         }
-        if T.self == Empty.self { return Empty() as! T }
-        do {
-            return try Self.decoder.decode(T.self, from: data)
-        } catch {
-            throw APIError(status: status, code: "decode", message: "Unexpected response from server")
-        }
+        return data
     }
 }
 

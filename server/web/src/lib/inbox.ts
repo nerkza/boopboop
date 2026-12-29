@@ -41,18 +41,21 @@ export function matchesFilter(e: Event, f: InboxFilter): boolean {
 
 /**
  * Insert a newly created event at the top. In grouped mode a row with the
- * same project + fingerprint is replaced by the new event with its count bumped.
+ * same project + group_key is replaced by the new event with its counts bumped.
  */
 export function mergeCreated(list: Event[], e: Event, grouped: boolean): Event[] {
   if (list.some((x) => x.id === e.id)) return list
-  if (grouped && e.fingerprint) {
-    const i = list.findIndex((x) => x.project_id === e.project_id && x.fingerprint === e.fingerprint)
+  if (grouped && e.group_key) {
+    const unread = e.read ? 0 : 1
+    const i = list.findIndex((x) => x.project_id === e.project_id && x.group_key === e.group_key)
     if (i >= 0) {
       const old = list[i]
       const count = (old.group?.count ?? 1) + 1
-      const merged: Event = { ...e, group: { count, first_seen: old.group?.first_seen ?? old.created_at, last_seen: e.created_at } }
+      const oldUnread = old.group?.unread ?? (old.read ? 0 : 1)
+      const merged: Event = { ...e, group: { count, unread: oldUnread + unread, first_seen: old.group?.first_seen ?? old.created_at, last_seen: e.created_at } }
       return [merged, ...list.slice(0, i), ...list.slice(i + 1)]
     }
+    return [{ ...e, group: { count: 1, unread, first_seen: e.created_at, last_seen: e.created_at } }, ...list]
   }
   return [e, ...list]
 }
@@ -77,9 +80,13 @@ export function mergeUpdated(list: Event[], e: Event, filter?: InboxFilter): Eve
   return hit ? out : list
 }
 
-/** Apply a project change (name, icon, colour) to the events already shown. */
-export function applyProject(list: Event[], p: Pick<Project, 'id' | 'name' | 'icon' | 'color' | 'slug'>): Event[] {
-  return list.map((x) => (x.project_id === p.id ? { ...x, project_name: p.name, project_icon: p.icon, project_color: p.color, project_slug: p.slug } : x))
+/** Apply a project change (name, icon, colour, logo) to the events already shown. */
+export function applyProject(list: Event[], p: Pick<Project, 'id' | 'name' | 'icon' | 'color' | 'slug'> & Partial<Pick<Project, 'logo_version'>>): Event[] {
+  return list.map((x) =>
+    x.project_id === p.id
+      ? { ...x, project_name: p.name, project_icon: p.icon, project_color: p.color, project_slug: p.slug, project_logo_version: p.logo_version ?? x.project_logo_version }
+      : x,
+  )
 }
 
 /** Accent colour for a project stripe: the custom colour, else the icon colour. */

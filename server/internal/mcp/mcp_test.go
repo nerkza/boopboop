@@ -221,6 +221,19 @@ func TestGetEventGroup(t *testing.T) {
 	if res := f.call("get_event_group", map[string]any{"project": "uini"}, nil); !res.IsError {
 		t.Error("missing fingerprint should be an error")
 	}
+	// v2.1: group_key works too, and summaries carry it.
+	f.call("get_event_group", map[string]any{"project": "uini", "group_key": "keyerror"}, &out)
+	if out.Count != 3 || out.GroupKey != "keyerror" || len(out.Occurrences) != 3 || out.Occurrences[0].GroupKey != "keyerror" {
+		t.Errorf("group by group_key: %+v", out)
+	}
+	var list EventsOut
+	f.call("list_events", map[string]any{"project": "uini", "level": "error,critical", "grouped": true}, &list)
+	if len(list.Events) == 0 || list.Events[0].Group == nil {
+		t.Errorf("list_events with a level list: %+v", list)
+	}
+	if res := f.call("list_events", map[string]any{"level": "error,bogus"}, nil); !res.IsError {
+		t.Error("bad level list should be a tool error")
+	}
 }
 
 func sorted(s []string) []string {

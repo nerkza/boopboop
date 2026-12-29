@@ -23,6 +23,8 @@ enum DS {
 
         static let borderHairline = Color(light: 0xF0F1F5, dark: 0x232735)
         static let borderControl = Color(light: 0xE4E6EE, dark: 0x2E3345)
+        /// 1 pt outline around images and logos: black 10% in light, white 10% in dark.
+        static let imageOutline = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.1) : UIColor(white: 0, alpha: 0.1) })
         static let dividerOnDark = Color(hex: 0xFDFDFE).opacity(0.12)
 
         static let accent = Color(light: 0x7C83E8, dark: 0x8B92EC)
@@ -41,23 +43,33 @@ enum DS {
         static let altBlush = Color(light: 0xE88CB0, dark: 0xF09CBC)
         static let altAmber = Color(light: 0xE8B34C, dark: 0xF0C060)
 
-        // Boop event levels, mapped onto the pastel + strong pattern (same as the web UI).
-        // In dark mode the pastel becomes a deep tint and the strong colour brightens.
-        static let levelInfo = operational
-        static let levelInfoStrong = operationalStrong
-        static let levelSuccess = Color(light: 0xDDF3EA, dark: 0x15302A)
-        static let levelSuccessStrong = altMint
-        static let levelWarning = Color(light: 0xFCE8D0, dark: 0x3A2A16)
-        static let levelWarningStrong = degradedStrong
-        static let levelError = Color(light: 0xE8DFFA, dark: 0x2C2147)
-        static let levelErrorStrong = outageStrong
-        static let levelCritical = Color(light: 0x9B7BEA, dark: 0x7A5BD6)
-        static let levelCriticalStrong = Color(light: 0x6A45C4, dark: 0xC9B3FF)
+        // Boop event levels: a traffic light. Red for critical and error, amber for
+        // warning, green for success and a quiet grey for info. `Strong` is the ink
+        // (labels and counts, 4.5:1 on the canvas), `Glyph` is the shape colour and
+        // the plain token is the soft tint behind badges and the critical row.
+        static let levelInfo = Color(light: 0xEEEFF3, dark: 0x1F2230)
+        static let levelInfoStrong = Color(light: 0x6B7084, dark: 0x8B8FA3)
+        static let levelInfoGlyph = Color(light: 0x7A7F94, dark: 0x8B8FA3)
+        static let levelSuccess = Color(light: 0xE3F5EC, dark: 0x14301F)
+        static let levelSuccessStrong = Color(light: 0x167F4E, dark: 0x3DD68C)
+        static let levelSuccessGlyph = Color(light: 0x1E9E62, dark: 0x3DD68C)
+        static let levelWarning = Color(light: 0xFDF1DC, dark: 0x3A2A12)
+        static let levelWarningStrong = Color(light: 0xA86400, dark: 0xFFB224)
+        static let levelWarningGlyph = Color(light: 0xF5A524, dark: 0xFFB224)
+        static let levelError = Color(light: 0xFCE9E9, dark: 0x3B1B20)
+        static let levelErrorStrong = Color(light: 0xC62F2F, dark: 0xFF6369)
+        static let levelErrorGlyph = Color(light: 0xD93A3A, dark: 0xFF6369)
+        static let levelCritical = levelError
+        static let levelCriticalStrong = levelErrorStrong
+        static let levelCriticalGlyph = levelErrorGlyph
 
-        /// Healthy/ok status uses mint, per the maintainer's preference.
-        static let ok = altMint
+        /// Error text and destructive feedback (the error ink).
+        static let danger = levelErrorStrong
+
+        /// Healthy/ok status uses the success green.
+        static let ok = levelSuccessGlyph
         /// Text on a success notice.
-        static let okText = Color(light: 0x2F8F6E, dark: 0x6FD3B0)
+        static let okText = levelSuccessStrong
 
         /// Unread dot / emphasis (follows the app accent through `.tint`).
         static let unread = accent

@@ -87,7 +87,7 @@ struct TagStylesView: View {
             }
 
             if let error {
-                Section { Text(error).foregroundStyle(DS.Colors.outageStrong) }
+                Section { Text(error).foregroundStyle(DS.Colors.danger) }
             }
         }
         .scrollContentBackground(.hidden)

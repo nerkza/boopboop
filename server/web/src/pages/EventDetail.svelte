@@ -175,7 +175,7 @@
     <Card>
       <div class="head">
         <div class="meta">
-          <span class="secondary proj"><ProjectIcon icon={event.project_icon} size={14} /><span>{event.project_name}</span></span>
+          <span class="secondary proj"><ProjectIcon icon={event.project_icon} projectId={event.project_id} logo={event.project_logo_version} size={14} /><span>{event.project_name}</span></span>
           <span class="faint">·</span>
           <LevelBadge level={event.level} />
           {#if reason}<ReasonPill {reason} />{/if}
@@ -190,7 +190,8 @@
       <div class="facts">
         <div><span class="k">Occurred</span><span title={event.occurred_at}>{fullDate(event.occurred_at)}</span></div>
         <div><span class="k">Received</span><span title={event.created_at}>{fullDate(event.created_at)} · {relative(event.created_at)}</span></div>
-        {#if event.fingerprint}<div><span class="k">Fingerprint</span><span class="mono">{event.fingerprint} <a class="small" href={groupPath(event.project_id, event.fingerprint)} onclick={link}>all occurrences</a></span></div>{/if}
+        {#if event.fingerprint}<div><span class="k">Fingerprint</span><span class="mono">{event.fingerprint}</span></div>{/if}
+        {#if event.group_key}<div><span class="k">Group</span><span class="mono">{event.group_key} <a class="small" href={groupPath(event.project_id, event.group_key)} onclick={link}>all occurrences</a></span></div>{/if}
         {#if event.external_id}<div><span class="k">External id</span><span class="mono">{event.external_id}</span></div>{/if}
         <div><span class="k">Event id</span><span class="mono">{event.id}</span></div>
       </div>

@@ -55,10 +55,11 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("settings.appearance")
-            SettingRow(label: "Accent") {
-                EmptyView()
+            VStack(alignment: .leading, spacing: DS.Space.s2) {
+                Text("Accent").font(DS.Text.setting).foregroundStyle(DS.Colors.ink)
+                AccentPicker(hex: Binding(get: { display.accentHex }, set: { display.accentHex = $0 }))
             }
-            AccentPicker(hex: Binding(get: { display.accentHex }, set: { display.accentHex = $0 }))
+            .padding(.top, DS.Space.s2)
         }
     }
 
@@ -67,7 +68,7 @@ struct SettingsView: View {
             Button {
                 showDisplay = true
             } label: {
-                linkRow("Display & Layout", hint: "\(display.layoutStyle.label) rows, tags, stripes, timestamps.", systemImage: "textformat.size")
+                linkRow("Display and layout", hint: "\(display.layoutStyle.label) rows, body line, tags, timestamps.", systemImage: "textformat.size")
             }
             .buttonStyle(.plain)
             NavigationLink {
@@ -79,7 +80,7 @@ struct SettingsView: View {
             NavigationLink {
                 LevelColorsView()
             } label: {
-                linkRow("Level colours", hint: (store.preferences?.customLevelColors.isEmpty ?? true) ? "Default palette." : "\(store.preferences!.customLevelColors.count) customised.", systemImage: "paintpalette")
+                linkRow("Level colours", hint: (store.preferences?.customLevelColors.isEmpty ?? true) ? "Traffic-light defaults." : "\(store.preferences!.customLevelColors.count) customised.", systemImage: "paintpalette")
             }
             .buttonStyle(.plain)
             NavigationLink {
@@ -189,7 +190,7 @@ struct SettingsView: View {
                 Fact(label: "App version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                 Fact(label: "Bundle id", value: Bundle.main.bundleIdentifier ?? "—", mono: true)
             }
-            Text("BoopBoop is a customised build of the open-source Boop app. It is signed with your own Apple team; the bundle id must match APNS_BUNDLE_ID on your server.")
+            Text("Boop Boop is a customised build of the open-source Boop app. It is signed with your own Apple team; the bundle id must match APNS_BUNDLE_ID on your server.")
                 .font(DS.Text.caption).foregroundStyle(DS.Colors.textMuted)
         }
     }

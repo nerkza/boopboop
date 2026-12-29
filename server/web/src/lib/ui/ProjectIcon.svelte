@@ -1,12 +1,19 @@
 <script lang="ts">
-  // Renders a project icon: "<shape>:<color>" as an inline SVG from the palette, anything else as text.
+  // Renders a project icon: the uploaded logo when there is one, else
+  // "<shape>:<color>" as an inline SVG from the palette, anything else as text.
   import { ICON_COLORS, parseIcon } from '../icons'
-  let { icon, size = 16 }: { icon: string; size?: number } = $props()
+  import { logoURL } from '../api'
+  let { icon, size = 16, projectId = '', logo = '' }: { icon: string; size?: number; projectId?: string; logo?: string } = $props()
   const parsed = $derived(parseIcon(icon))
   const fill = $derived(parsed ? ICON_COLORS[parsed.color] ?? ICON_COLORS.periwinkle : '')
+  // A logo that fails to load falls back to the shape icon.
+  let failed = $state('')
+  const src = $derived(projectId && logo && failed !== logo ? logoURL(projectId, logo) : '')
 </script>
 
-{#if parsed}
+{#if src}
+  <img class="logo" {src} alt="" width={size} height={size} style="border-radius: {Math.max(3, Math.round(size * 0.22))}px" onerror={() => (failed = logo)} />
+{:else if parsed}
   <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" class="icon">
     {#if parsed.shape === 'circle'}
       <circle cx="10" cy="10" r="8" {fill} />
@@ -33,4 +40,9 @@
 <style>
   .icon { display: inline-block; vertical-align: -3px; flex-shrink: 0; }
   .txt { display: inline-block; }
+  .logo {
+    display: inline-block; vertical-align: -3px; flex-shrink: 0; object-fit: cover;
+    /* A hairline keeps white or dark logos from melting into the surface. */
+    outline: 1px solid color-mix(in srgb, var(--up-ink) 10%, transparent); outline-offset: -1px;
+  }
 </style>

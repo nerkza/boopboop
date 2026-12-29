@@ -20,45 +20,6 @@ struct Card<Content: View>: View {
     }
 }
 
-/// 8pt dot + label, coloured by level.
-struct LevelBadge: View {
-    let level: Level
-    var showLabel = true
-    @Environment(\.levelPalette) private var palette
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(palette.strong(level))
-                .frame(width: 8, height: 8)
-                .modifier(CriticalPulse(active: level == .critical, color: palette.strong(.critical)))
-            if showLabel {
-                Text(level.label).font(DS.Text.small).foregroundStyle(palette.strong(level))
-            }
-        }
-    }
-}
-
-/// A slow, subtle pulse on critical dots only.
-private struct CriticalPulse: ViewModifier {
-    let active: Bool
-    var color: Color = DS.Colors.levelCriticalStrong
-    @State private var on = false
-
-    func body(content: Content) -> some View {
-        content
-            .overlay {
-                if active {
-                    Circle()
-                        .stroke(color.opacity(on ? 0 : 0.6), lineWidth: 2)
-                        .scaleEffect(on ? 2.4 : 1)
-                        .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false), value: on)
-                        .onAppear { on = true }
-                }
-            }
-    }
-}
-
 /// Generic status line for settings.
 struct StatusDot: View {
     enum Tone { case ok, warn, bad, muted }
@@ -69,7 +30,7 @@ struct StatusDot: View {
         switch tone {
         case .ok: DS.Colors.ok
         case .warn: DS.Colors.degradedStrong
-        case .bad: DS.Colors.outageStrong
+        case .bad: DS.Colors.danger
         case .muted: DS.Colors.textInactive
         }
     }
@@ -109,7 +70,7 @@ struct BoopButtonStyle: ButtonStyle {
         case .primary: DS.Colors.textOnDark
         case .secondary: DS.Colors.ink
         case .ghost: pressed ? DS.Colors.accentHover : DS.Colors.accent
-        case .danger: pressed ? DS.Colors.outageStrong : DS.Colors.textSecondary
+        case .danger: pressed ? DS.Colors.danger : DS.Colors.textSecondary
         }
     }
 
@@ -145,20 +106,41 @@ struct CodeBlock: View {
     }
 }
 
+/// Empty, no-match and error states: a quiet symbol tile, a title, one line of
+/// help and at most one action.
 struct EmptyState: View {
     let title: String
     var message: String?
     var systemImage: String = "tray"
+    var actionTitle: String?
+    var action: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: DS.Space.s3) {
             Image(systemName: systemImage)
-                .font(.system(size: 26, weight: .medium))
-                .foregroundStyle(DS.Colors.textInactive)
-                .padding(.bottom, 4)
-            Text(title).font(DS.Text.setting).foregroundStyle(DS.Colors.textSecondary)
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(DS.Colors.textSecondary)
+                .frame(width: 52, height: 52)
+                .background(DS.Colors.surface, in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous).stroke(DS.Colors.borderHairline, lineWidth: 1))
+                .padding(.bottom, DS.Space.s1)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(DS.Text.rowTitle)
+                .foregroundStyle(DS.Colors.ink)
+                .multilineTextAlignment(.center)
             if let message {
-                Text(message).font(DS.Text.meta).foregroundStyle(DS.Colors.textMuted).multilineTextAlignment(.center)
+                Text(message)
+                    .font(DS.Text.meta)
+                    .foregroundStyle(DS.Colors.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 300)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(BoopButtonStyle(variant: .secondary))
+                    .padding(.top, DS.Space.s2)
             }
         }
         .frame(maxWidth: .infinity)
@@ -186,7 +168,7 @@ struct Notice: View {
         switch tone {
         case .info: DS.Colors.accentHover
         case .warn: DS.Colors.degradedStrong
-        case .bad: DS.Colors.outageStrong
+        case .bad: DS.Colors.danger
         case .good: DS.Colors.okText
         }
     }
@@ -263,16 +245,33 @@ struct BoopTextField: View {
     }
 }
 
-/// Small wordmark lockup: periwinkle mark + "BoopBoop".
+/// Small wordmark lockup: the app mark (a dot with a second small dot, as on the
+/// icon) and "Boop Boop".
 struct Wordmark: View {
     var body: some View {
         HStack(spacing: 8) {
-            ZStack {
-                Circle().fill(DS.Colors.accent)
-                Circle().fill(DS.Colors.bg).frame(width: 8, height: 8)
+            BoopMark()
+                .frame(width: 22, height: 22)
+                .accessibilityHidden(true)
+            Text("Boop Boop").font(DS.Text.wordmark).foregroundStyle(DS.Colors.ink)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The icon's mark, drawn on a 1024 grid: a large dot with a small dot cut out
+/// of its top right corner.
+struct BoopMark: View {
+    var body: some View {
+        Canvas { ctx, size in
+            // The visible mark spans x 210...820 and y 208...818 on the icon's 1024 grid.
+            let k = min(size.width, size.height) / 610
+            func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> Path {
+                Path(ellipseIn: CGRect(x: (x - 210 - r) * k, y: (y - 208 - r) * k, width: 2 * r * k, height: 2 * r * k))
             }
-            .frame(width: 20, height: 20)
-            Text("BoopBoop").font(DS.Text.wordmark).tracking(0.4).foregroundStyle(DS.Colors.ink)
+            let big = circle(462, 566, 252).subtracting(circle(716, 312, 150))
+            ctx.fill(big, with: .color(DS.Colors.accent))
+            ctx.fill(circle(716, 312, 104), with: .color(DS.Colors.accent))
         }
     }
 }

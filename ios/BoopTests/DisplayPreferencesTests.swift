@@ -21,8 +21,6 @@ final class DisplayPreferencesTests: XCTestCase {
         XCTAssertEqual(d.layoutStyle, .comfortable)
         XCTAssertTrue(d.showBodyPreview)
         XCTAssertTrue(d.showTags)
-        XCTAssertTrue(d.showSource)
-        XCTAssertTrue(d.showProjectColorStripe)
         XCTAssertEqual(d.timestampStyle, .relative)
         XCTAssertEqual(d.maxVisibleTags, 3)
         XCTAssertEqual(d.accentHex, "#7c83e8")
@@ -30,21 +28,17 @@ final class DisplayPreferencesTests: XCTestCase {
 
     func testPersistsAcrossInstances() {
         let d = DisplayPreferences(defaults: defaults)
-        d.layoutStyle = .cards
+        d.layoutStyle = .compact
         d.showBodyPreview = false
         d.showTags = false
-        d.showSource = false
-        d.showProjectColorStripe = false
         d.timestampStyle = .absolute
         d.maxVisibleTags = 5
         d.accentHex = "#4fb593"
 
         let e = DisplayPreferences(defaults: defaults)
-        XCTAssertEqual(e.layoutStyle, .cards)
+        XCTAssertEqual(e.layoutStyle, .compact)
         XCTAssertFalse(e.showBodyPreview)
         XCTAssertFalse(e.showTags)
-        XCTAssertFalse(e.showSource)
-        XCTAssertFalse(e.showProjectColorStripe)
         XCTAssertEqual(e.timestampStyle, .absolute)
         XCTAssertEqual(e.maxVisibleTags, 5)
         XCTAssertEqual(e.accentHex, "#4fb593")
@@ -64,6 +58,12 @@ final class DisplayPreferencesTests: XCTestCase {
         let e = DisplayPreferences(defaults: defaults)
         XCTAssertEqual(e.maxVisibleTags, 6)
         XCTAssertEqual(e.layoutStyle, .comfortable)
+    }
+
+    /// 2.0 stored "cards"; 2.1 has no card layout and falls back to comfortable.
+    func testRetiredCardsLayoutReadsAsComfortable() {
+        defaults.set("cards", forKey: DisplayPreferences.Keys.layout)
+        XCTAssertEqual(DisplayPreferences(defaults: defaults).layoutStyle, .comfortable)
     }
 
     func testResetToDefaults() {

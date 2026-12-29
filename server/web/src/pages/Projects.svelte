@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, LEVELS, PUSH_SOUNDS, INTERRUPTION_LEVELS, MAX_COOLDOWN_SECONDS, type Project, type ProjectCreated, type ProjectPatch, type PushSound, type InterruptionLevel } from '../lib/api'
+  import { api, LEVELS, PUSH_SOUNDS, INTERRUPTION_LEVELS, MAX_COOLDOWN_SECONDS, LOGO_MAX_BYTES, LOGO_MAX_PIXELS, LOGO_TYPES, type Project, type ProjectCreated, type ProjectPatch, type PushSound, type InterruptionLevel } from '../lib/api'
   import { PROJECT_SWATCHES } from '../lib/colors'
   import { projectAccent } from '../lib/inbox'
   import { PROJECT_COOLDOWNS, cooldownLabel, projectCooldownMeta } from '../lib/mute'
@@ -76,6 +76,57 @@
       revealed = await api.rotateKey(p.id)
     } catch (e: any) {
       error = e.message
+    }
+  }
+
+  // Logo upload state per project: the busy one and inline errors.
+  let logoBusy = $state<string | null>(null)
+  let logoError = $state<Record<string, string>>({})
+  const logoInputs: Record<string, HTMLInputElement> = {}
+
+  /** Checks the file in the browser first, so most mistakes never leave the page. */
+  async function logoProblem(file: File): Promise<string> {
+    if (!LOGO_TYPES.includes(file.type)) return 'Choose a PNG or JPEG image.'
+    if (file.size > LOGO_MAX_BYTES) return `This image is ${Math.ceil(file.size / 1024)} KB. The limit is ${LOGO_MAX_BYTES / 1024} KB.`
+    try {
+      const bmp = await createImageBitmap(file)
+      const { width, height } = bmp
+      bmp.close()
+      if (width > LOGO_MAX_PIXELS || height > LOGO_MAX_PIXELS) return `This image is ${width} × ${height} pixels. The limit is ${LOGO_MAX_PIXELS} × ${LOGO_MAX_PIXELS}.`
+    } catch {
+      // The server decodes the image itself and reports a broken file.
+    }
+    return ''
+  }
+
+  async function uploadLogo(p: Project, input: HTMLInputElement) {
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    const problem = await logoProblem(file)
+    logoError = { ...logoError, [p.id]: problem }
+    if (problem) return
+    logoBusy = p.id
+    try {
+      const updated = await api.uploadLogo(p.id, file)
+      projects = projects.map((x) => (x.id === p.id ? updated : x))
+    } catch (e: any) {
+      logoError = { ...logoError, [p.id]: String(e.message).replace(/^invalid project: /, '') }
+    } finally {
+      logoBusy = null
+    }
+  }
+
+  async function removeLogo(p: Project) {
+    logoError = { ...logoError, [p.id]: '' }
+    logoBusy = p.id
+    try {
+      const updated = await api.removeLogo(p.id)
+      projects = projects.map((x) => (x.id === p.id ? updated : x))
+    } catch (e: any) {
+      logoError = { ...logoError, [p.id]: e.message }
+    } finally {
+      logoBusy = null
     }
   }
 
@@ -163,7 +214,7 @@
     <Card compact>
       <div class="phead" style="--accent: {projectAccent(p.color, p.icon)}">
         <span class="accent" aria-hidden="true"></span>
-        <ProjectIcon icon={p.icon} size={20} />
+        <ProjectIcon icon={p.icon} projectId={p.id} logo={p.logo_version} size={20} />
         <div class="ptext">
           <div class="pname"><span class="n">{p.name}</span><span class="mono muted caption">{p.slug}</span></div>
           <div class="pmeta muted caption">{p.notify ? `notify ≥ ${LEVEL_LABEL[p.min_level].toLowerCase()}` : 'notifications off'}{p.push_sound && p.push_sound !== 'default' ? ` · ${SOUND_LABEL[p.push_sound].toLowerCase()}` : ''}{projectCooldownMeta(p.cooldown_seconds)} · created {relative(p.created_at)}</div>
@@ -179,8 +230,27 @@
           <SettingRow label="Name">
             <Input value={p.name} onchange={(e) => patch(p, { name: (e.currentTarget as HTMLInputElement).value })} style="width: 200px" />
           </SettingRow>
-          <SettingRow label="Icon" hint="An abstract shape from the palette, shown next to the project name in the inbox and on your phone.">
+          <SettingRow label="Icon" hint="An abstract shape from the palette, shown next to the project name in the inbox and on your phone. A logo replaces it.">
             <IconPicker value={p.icon} onchange={(v) => patch(p, { icon: v })} />
+          </SettingRow>
+          <SettingRow label="Logo" hint="A PNG or JPEG up to {LOGO_MAX_BYTES / 1024} KB and {LOGO_MAX_PIXELS} × {LOGO_MAX_PIXELS} pixels. Square images look best.">
+            <div class="logo-ctl">
+              <div class="row">
+                {#if p.logo_version}<ProjectIcon icon={p.icon} projectId={p.id} logo={p.logo_version} size={32} />{/if}
+                <input
+                  class="sr-only"
+                  type="file"
+                  accept={LOGO_TYPES.join(',')}
+                  tabindex="-1"
+                  aria-hidden="true"
+                  bind:this={logoInputs[p.id]}
+                  onchange={(e) => uploadLogo(p, e.currentTarget)}
+                />
+                <Button variant="secondary" size="sm" disabled={logoBusy === p.id} onclick={() => logoInputs[p.id]?.click()}>{logoBusy === p.id ? 'Saving' : 'Upload logo'}</Button>
+                {#if p.logo_version}<Button variant="ghost" size="sm" disabled={logoBusy === p.id} onclick={() => removeLogo(p)}>Remove logo</Button>{/if}
+              </div>
+              {#if logoError[p.id]}<p class="logo-err caption" role="alert" in:pop>{logoError[p.id]}</p>{/if}
+            </div>
           </SettingRow>
           <SettingRow label="Colour" hint="Accent for the inbox stripe and project badge. Clear to use the icon colour.">
             <ColorField label="Project colour" value={p.color ?? ''} swatches={PROJECT_SWATCHES} onchange={(v) => patch(p, { color: v })} />
@@ -247,6 +317,9 @@
   .n { font: var(--up-type-row-title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pmeta { margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .edit { margin-top: var(--up-space-4); }
+  .logo-ctl { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+  .logo-err { color: var(--boop-error-text); max-width: 320px; text-align: right; }
+  @media (max-width: 520px) { .logo-ctl { align-items: flex-start; } .logo-err { text-align: left; } }
   @media (max-width: 520px) {
     .new { flex-wrap: wrap; }
   }

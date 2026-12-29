@@ -2,7 +2,7 @@
 
 The native client for a self-hosted [Boop](../README.md) server. You build and sign it yourself with your own Apple Developer account; nothing is distributed through Boop infrastructure.
 
-Requires Xcode 26 and iOS 26. App version 1.2.0 needs server 1.2.0 or newer for grouping, actions and the share menu (older servers still work; those features simply do not appear).
+Requires Xcode 26 and iOS 26. App version 2.1.0 needs server 2.1.0 or newer for `group_key` grouping, project logos, and per-level unread counts (older servers still work; newer features simply do not appear).
 
 ## Build it
 
@@ -35,8 +35,9 @@ The server address in the pairing code comes from `BOOP_BASE_URL`. It must be re
 
 ## What it does
 
-v2 (needs a server with the v2 core API; older servers still work, the new screens stay empty):
+v2.0 and v2.1 (needs a server with the v2 API; older servers still work, the new screens stay empty):
 
+- Traffic-light level tabs with per-level unread counts, `group_key` grouping, and custom project logos (v2.1).
 - Light, dark or system appearance, accent colours, and synced custom level colours.
 - Display & Layout: compact, comfortable or card rows; toggles for body preview, source, project colour stripe and tags.
 - Search (`q`), filters for project, level, tags and unread, read/unread state with the app badge, and mark all read.

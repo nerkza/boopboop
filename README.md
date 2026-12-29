@@ -1,19 +1,19 @@
 <p align="center">
-  <img src="https://github.com/chrisgreg/boop/raw/main/docs/boop.png" width="160" alt="BoopBoop logo" />
+  <img src="docs/boop.png" width="160" alt="BoopBoop logo" />
 
   <h1 align="center">BoopBoop</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/github/actions/workflow/status/chrisgreg/boop/ci.yml?branch=main" alt="CI" />
-  <img src="https://img.shields.io/github/go-mod/go-version/chrisgreg/boop?filename=server%2Fgo.mod" alt="Go version" />
-  <img src="https://img.shields.io/github/license/chrisgreg/boop" alt="License" />
+  <img src="https://img.shields.io/github/actions/workflow/status/nerkza/boop/ci.yml?branch=main" alt="CI" />
+  <img src="https://img.shields.io/github/go-mod/go-version/nerkza/boop?filename=server%2Fgo.mod" alt="Go version" />
+  <img src="https://img.shields.io/github/license/nerkza/boop" alt="License" />
 </p>
 
 A tiny, self-hosted notification inbox for developers. Something happened in one of your apps; BoopBoop tells you on your phone.
 
 One Go binary, one SQLite file, one Docker container. Pushes go straight from your server to Apple's APNs. There is no hosted relay, account system, or telemetry.
 
-> **BoopBoop is a fork of [chrisgreg/boop](https://github.com/chrisgreg/boop)** by Chris Gregori, under the same MIT licence. It keeps Boop's API, environment variables, credentials and client libraries (`boop_proj_…` keys, `BOOP_*` settings, `/api/v1/…` paths), so every Boop client works unchanged. v2 adds opt-in de-duplication, timed and scoped mutes, quiet hours, push cooldowns, read state, tags with custom colours, a live inbox (Server-Sent Events), dark mode, and a Google Play Console integration. See [What is new in v2](#what-is-new-in-v2).
+> **BoopBoop is a fork of [chrisgreg/boop](https://github.com/chrisgreg/boop)** by Chris Gregori, under the same MIT licence. It keeps Boop's API, environment variables, credentials and client libraries (`boop_proj_…` keys, `BOOP_*` settings, `/api/v1/…` paths), so every Boop client works unchanged. v2.0 and v2.1 add opt-in de-duplication, timed and scoped mutes, quiet hours, push cooldowns, read state, tags with custom colours, project logos, `group_key` grouping, a live inbox (Server-Sent Events), dark mode, an overhauled iOS inbox, and a Google Play Console integration. See [What is new in v2](#what-is-new-in-v2).
 
 </p>
 
@@ -45,6 +45,7 @@ Your apps POST events with a project API key. The Go server redacts and stores t
 | Custom colours | Project accent colours, custom level colours (kept readable in both themes). | [Tags and colours](#tags-and-colours) |
 | Live inbox | `GET /api/v1/events/stream` (SSE): new events, read state and setting changes appear without a reload. | [API](#api) |
 | Dark mode | Web UI (System / Light / Dark) and iOS app. | — |
+| Project logos & grouping (v2.1) | Uploaded PNG/JPEG project logos, `group_key` grouping (even without fingerprints), multi-level filters, per-level unread counts, and the iOS v2.1 inbox overhaul. | [API](#api) |
 | Google Play Console | Purchases and subscriptions (RTDN), reviews, daily installs and sales, release tracks. | [Google Play Console](#google-play-console) |
 
 ## What is in the box
@@ -60,7 +61,7 @@ Your apps POST events with a project API key. The Go server redacts and stores t
 ## Quick start (Docker)
 
 ```bash
-git clone https://github.com/chrisgreg/boop && cd boop
+git clone https://github.com/nerkza/boop && cd boop
 cp .env.example .env          # optional: BOOP_BASE_URL and APNS_* values
 mkdir -p data && chown 1000:1000 data   # Linux hosts only; the container runs as uid 1000
 docker compose up -d --build
@@ -73,7 +74,7 @@ Data lives in `./data/boop.db`. Back up by copying that file (use `sqlite3 data/
 
 ## Quick start (binary)
 
-Every [release](https://github.com/chrisgreg/boop/releases) ships a static, dependency-free binary for Linux, macOS and Windows (amd64 and arm64) with the web UI embedded. Download the archive for your platform, verify it against `checksums.txt` if you like, and run:
+Every [release](https://github.com/nerkza/boop/releases) ships a static, dependency-free binary for Linux, macOS and Windows (amd64 and arm64) with the web UI embedded. Download the archive for your platform, verify it against `checksums.txt` if you like, and run:
 
 ```bash
 tar xzf boop_*_linux_amd64.tar.gz && cd boop_*_linux_amd64
@@ -121,7 +122,7 @@ curl http://localhost:8080/api/v1/events \
 
 Labels are 40 characters or fewer; URLs must be absolute (`https://…` or an app scheme). Tapping the notification body still opens the event in Boop.
 
-**Grouping.** Send the same `fingerprint` for the same problem and the inbox (web and phone) shows one row per fingerprint — `KeyError ×47 · First seen 09:31 · Last seen 10:42` — that opens the individual occurrences. Toggle it with "Group repeats". `GET /api/v1/events?grouped=true` is the API behind it. Grouping only affects display; every occurrence is stored and pushed (use a [silence](#silences) to stop pushes).
+**Grouping.** Events that share a `group_key` within a project show as one row in the inbox (web and phone) — `KeyError ×47 · First seen 09:31 · Last seen 10:42` — that opens the individual occurrences. Toggle it with "Group repeats". The server sets `group_key` on every event: your `group_key` if you send one, else the `fingerprint`, else `source|type|title`. So repeats group even without a fingerprint, and a sender whose fingerprint is unique per occurrence (an idempotency token with a timestamp) can still group by sending a stable `group_key`. `GET /api/v1/events?grouped=true` is the API behind it. Grouping only affects display; every occurrence is stored and pushed (use a [silence](#silences) to stop pushes).
 
 **Copy for an agent.** On the phone, the share button on an event offers *Copy*, *Copy as Markdown* and *Share*. The Markdown version lays the event out as sections — exception, environment, stack trace, context, breadcrumbs, data, links — ready to paste into Claude, ChatGPT or whatever you use. *Share* hands it straight to the assistant's app without the clipboard.
 
@@ -243,12 +244,12 @@ All endpoints are under `/api/v1` (except the Sentry envelope endpoint). Errors 
 | GET | `/health` | none | `{"status":"ok"}` |
 | POST | `/api/v1/events` | project key | Create event; `201` with the event, or `200` with `"deduplicated": true` for an opted-in [repeat](#de-duplication) |
 | POST | `/api/:id/envelope/` | Sentry DSN key | [Sentry SDK](#sentry-sdks--drop-in-dsn) ingest; DSN public key is a project API key |
-| GET | `/api/v1/events?project=&level=&source=&fingerprint=&since=&until=&silenced=&grouped=&before=&limit=` | device or none | List, newest first; `next_cursor` feeds `before`; `silenced=true\|false` filters; `grouped=true` collapses repeated fingerprints into one row with `group: {count, first_seen, last_seen}` |
+| GET | `/api/v1/events?project=&level=&source=&fingerprint=&group_key=&since=&until=&silenced=&grouped=&before=&limit=` | device or none | List, newest first; `next_cursor` feeds `before`; `level` takes one level or a list (`level=error,critical`); `silenced=true\|false` filters; `grouped=true` collapses events sharing a `group_key` into one row with `group: {count, unread, first_seen, last_seen}` |
 | GET | `/api/v1/events/:id` | device or none | Full event |
 | GET | `/api/v1/events/stream` | device or none | Server-Sent Events: `event.created`, `event.updated`, `events.read_all`, `silence.changed`, `project.changed`, `preferences.changed` |
 | POST | `/api/v1/events/:id/read`, `/api/v1/events/:id/unread` | device or none | Read state; returns `{event, unread_count}` |
-| POST | `/api/v1/events/read-all` | device or none | `{project_id?, level?, before?}` → `{updated, unread_count}` |
-| GET | `/api/v1/events/unread-count` | device or none | `{unread_count, by_project}` |
+| POST | `/api/v1/events/read-all` | device or none | `{project_id?, level?, group_key?, before?}` → `{updated, unread_count}`; `level` may be a comma-separated list; `group_key` needs `project_id` |
+| GET | `/api/v1/events/unread-count` | device or none | `{unread_count, by_project, by_level}`; `by_level` always has all five levels |
 | GET/PATCH | `/api/v1/preferences` | device or none | Quiet hours, default cooldown, per-level push, custom level colours |
 | GET | `/api/v1/tags` | device or none | Recent tags with counts |
 | GET/PUT, DELETE | `/api/v1/tag-styles`, `/api/v1/tag-styles/:id` | device or none | Tag colours and labels (`PUT` upserts by `tag_key` + `tag_value`) |
@@ -259,6 +260,8 @@ All endpoints are under `/api/v1` (except the Sentry envelope endpoint). Errors 
 | GET/POST | `/api/v1/projects` | admin | List / create (returns `api_key` once) |
 | GET/PATCH | `/api/v1/projects/:id` | device or none | Read / change name, icon, colour, labels, push settings, `cooldown_seconds` (`-1` off, `0` default) |
 | DELETE | `/api/v1/projects/:id` | admin | Delete the project and its events |
+| PUT, DELETE | `/api/v1/projects/:id/logo` | device or none | Upload (raw PNG or JPEG body, ≤ 512 KiB, ≤ 1024 × 1024 px; `413` too large, `422` wrong type or size) or remove the project logo; returns the project with `logo_version` |
+| GET | `/api/v1/projects/:id/logo?v=` | device or none | Logo bytes with `ETag`; with `?v=<logo_version>` cached as immutable. Events carry `project_logo_version` |
 | POST | `/api/v1/projects/:id/rotate-key` | admin | New key, old one stops working |
 | POST | `/api/v1/pairing` | admin | One-time pairing token + QR payload (10 min, single use) |
 | DELETE | `/api/v1/pairing/:id` | admin | Revoke |
@@ -275,7 +278,7 @@ All endpoints are under `/api/v1` (except the Sentry envelope endpoint). Errors 
 | POST | `/api/v1/test` | admin | Create a test event and push it |
 | POST | `/mcp` | MCP token, device, or admin | Read-only [MCP](#mcp-for-ai-agents) endpoint (Streamable HTTP); `404 mcp_disabled` when switched off in Settings |
 
-Event fields on `POST /api/v1/events`: `title` (required), `body`, `level`, `source`, `type`, `external_id`, `dedupe`, `fingerprint`, `occurred_at`, `tags`, `data`, `actions` — see [`integration-llms.md`](integration-llms.md) for limits.
+Event fields on `POST /api/v1/events`: `title` (required), `body`, `level`, `source`, `type`, `external_id`, `dedupe`, `fingerprint`, `group_key`, `occurred_at`, `tags`, `data`, `actions` — see [`integration-llms.md`](integration-llms.md) for limits.
 
 Credentials: project keys (`boop_proj_...`) can only create events; device credentials (`boop_dev_...`) read events and use the reader endpoints above (read state, mutes, preferences, tag styles, project push settings) and manage their own device. "device or none" means a device credential, the admin login, or nothing when admin auth is off. Only SHA-256 hashes are stored.
 
@@ -285,7 +288,7 @@ Credentials: project keys (`boop_proj_...`) can only create events; device crede
 
 Boop speaks the [Model Context Protocol](https://modelcontextprotocol.io) at `/mcp` (Streamable HTTP), read-only. Point the agent you already use at it and ask things like *"what errors happened overnight?"*, *"show me critical events from Infra"*, *"what started failing after 14:00?"* or *"get the full context for the latest KeyError"*. There is no LLM inside Boop; it just serves structured context.
 
-Tools: `list_projects`, `list_events` (filters, time window, `grouped`), `search_events`, `get_event` (full payload), `get_event_group` (every occurrence of a fingerprint).
+Tools: `list_projects`, `list_events` (filters, time window, `grouped`), `search_events`, `get_event` (full payload), `get_event_group` (every occurrence of a `group_key` or fingerprint).
 
 Set `BOOP_MCP_TOKEN` (16+ characters) and use it as a bearer token. A device credential works too, and so does the admin login; with admin auth off and no token the endpoint is open, like the rest of the read API. Project keys are refused. **Settings → MCP** has a switch that turns the endpoint off entirely.
 
@@ -360,7 +363,7 @@ Matching events still arrive in the inbox (marked with the reason) and on the ph
 
 ## Grouping and actions
 
-Events that share a `fingerprint` within a project are shown as one row (`KeyError ×47 · First seen 09:31 · Last seen 10:42`) in the web inbox and on the phone; open it for the individual occurrences, or untick **Group repeats** to see every row. Events can also carry up to three `actions` (`{label, url}`) that appear as buttons on the push notification and in the event detail — open the deploy, the Stripe payment, the error in your tracker. See [Send an event](#send-an-event).
+Events that share a `group_key` (see [Grouping](#send-an-event)) within a project are shown as one row (`KeyError ×47 · First seen 09:31 · Last seen 10:42`) in the web inbox and on the phone; open it for the individual occurrences, or untick **Group repeats** to see every row. Events can also carry up to three `actions` (`{label, url}`) that appear as buttons on the push notification and in the event detail — open the deploy, the Stripe payment, the error in your tracker. See [Send an event](#send-an-event).
 
 ## De-duplication
 
@@ -388,7 +391,7 @@ Suppression order: silence rule, project push off / below its minimum level, qui
 
 ## Tags and colours
 
-Send flat tags with an event (`"tags": {"env": "prod", "region": "eu"}`, at most 50, keys 1–100 characters without `=`, values up to 256); scalar values under `data.tags` are merged in. Click a tag in the inbox to filter by it (`GET /api/v1/events?tag=env=prod`, repeatable). **Settings → Tag styles** gives a `key` or `key=value` a colour and an optional label (40 characters); an exact `key=value` style wins over a style for the whole key, and other tags get a muted tint. Projects have an accent colour and an icon, and each level's fill and strong colour can be customised; text colours are adjusted to stay readable in light and dark mode. Project *labels* (`tags` on a project) are metadata on the project only; they are not added to its events.
+Send flat tags with an event (`"tags": {"env": "prod", "region": "eu"}`, at most 50, keys 1–100 characters without `=`, values up to 256); scalar values under `data.tags` are merged in. Click a tag in the inbox to filter by it (`GET /api/v1/events?tag=env=prod`, repeatable). **Settings → Tag styles** gives a `key` or `key=value` a colour and an optional label (40 characters); an exact `key=value` style wins over a style for the whole key, and other tags get a muted tint. Projects have an accent colour and an icon, or an uploaded PNG or JPEG logo that replaces the icon, and each level's fill and strong colour can be customised; text colours are adjusted to stay readable in light and dark mode. Project *labels* (`tags` on a project) are metadata on the project only; they are not added to its events.
 
 ## Google Play Console
 

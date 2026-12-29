@@ -259,7 +259,7 @@
             <div class="mono caption muted pkg">{a.package_name}</div>
           </div>
           {#if p}
-            <span class="proj" style="--accent: {projectAccent(p.color, p.icon)}"><ProjectIcon icon={p.icon} size={13} /><span>{p.name}</span></span>
+            <span class="proj" style="--accent: {projectAccent(p.color, p.icon)}"><ProjectIcon icon={p.icon} projectId={p.id} logo={p.logo_version} size={13} /><span>{p.name}</span></span>
           {:else}
             <span class="proj missing">Unknown project</span>
           {/if}

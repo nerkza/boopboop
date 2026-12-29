@@ -15,6 +15,10 @@ struct Event: Codable, Identifiable, Hashable, Sendable {
     let title: String
     let body: String
     let fingerprint: String
+    /// What grouped listings collapse on (v2.1). "" from a v2.0 server.
+    let groupKey: String
+    /// The project's logo version (v2.1). "" when the project has no logo.
+    let projectLogoVersion: String
     let data: JSONValue
     let occurredAt: Date
     let createdAt: Date
@@ -41,6 +45,8 @@ struct Event: Codable, Identifiable, Hashable, Sendable {
         case projectIcon = "project_icon"
         case projectColor = "project_color"
         case source, type, level, title, body, fingerprint, data
+        case groupKey = "group_key"
+        case projectLogoVersion = "project_logo_version"
         case occurredAt = "occurred_at"
         case createdAt = "created_at"
         case silenced, actions, group, read, tags
@@ -63,6 +69,8 @@ struct Event: Codable, Identifiable, Hashable, Sendable {
         title = try c.decode(String.self, forKey: .title)
         body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
         fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint) ?? ""
+        groupKey = (try? c.decodeIfPresent(String.self, forKey: .groupKey)) ?? ""
+        projectLogoVersion = (try? c.decodeIfPresent(String.self, forKey: .projectLogoVersion)) ?? ""
         data = try c.decodeIfPresent(JSONValue.self, forKey: .data) ?? .object([:])
         occurredAt = try c.decode(Date.self, forKey: .occurredAt)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
@@ -78,7 +86,7 @@ struct Event: Codable, Identifiable, Hashable, Sendable {
     init(id: String, projectID: String, projectName: String, projectIcon: String = "", projectColor: String = "", source: String = "", type: String = "",
          level: Level, title: String, body: String = "", fingerprint: String = "", data: JSONValue = .object([:]),
          occurredAt: Date, createdAt: Date, silenced: Bool = false, actions: [EventAction] = [], group: GroupInfo? = nil,
-         read: Bool = true, tags: [String: String] = [:], suppressedReason: String = "") {
+         read: Bool = true, tags: [String: String] = [:], suppressedReason: String = "", groupKey: String = "", projectLogoVersion: String = "") {
         self.id = id
         self.externalID = nil
         self.projectID = projectID
@@ -92,6 +100,8 @@ struct Event: Codable, Identifiable, Hashable, Sendable {
         self.title = title
         self.body = body
         self.fingerprint = fingerprint
+        self.groupKey = groupKey
+        self.projectLogoVersion = projectLogoVersion
         self.data = data
         self.occurredAt = occurredAt
         self.createdAt = createdAt
@@ -107,6 +117,23 @@ struct Event: Codable, Identifiable, Hashable, Sendable {
     /// True when this row stands for more than one occurrence.
     var isRepeated: Bool { (group?.count ?? 1) > 1 }
 
+    /// A grouped row is unread while any occurrence is unread (v2.1 `group.unread`).
+    /// A single event, or a group from a v2.0 server, uses its own read state.
+    var isUnread: Bool {
+        if let unread = group?.unread { return unread > 0 }
+        return !read
+    }
+
+    /// The key that finds this row's occurrences: `group_key` (v2.1), else the fingerprint (v2.0).
+    var drillDown: GroupDrillDown {
+        groupKey.isEmpty ? .fingerprint(fingerprint) : .groupKey(groupKey)
+    }
+
+    /// The title without a leading project name ("Budgitrack · New subscriber" → "New subscriber").
+    var displayTitle: String {
+        TitleCleaner.clean(title, projectName: projectName, projectSlug: projectSlug)
+    }
+
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
     /// Compares the fields a row shows, so SwiftUI redraws a row when any of them
     /// changes (a new group count, a project rename or recolour, new tags).
@@ -115,7 +142,7 @@ struct Event: Codable, Identifiable, Hashable, Sendable {
         a.id == b.id && a.createdAt == b.createdAt && a.read == b.read && a.silenced == b.silenced
             && a.group == b.group && a.suppressedReason == b.suppressedReason
             && a.projectColor == b.projectColor && a.projectName == b.projectName && a.projectIcon == b.projectIcon
-            && a.tags == b.tags
+            && a.tags == b.tags && a.projectLogoVersion == b.projectLogoVersion && a.groupKey == b.groupKey
     }
 
     /// Tags sorted by key: the server's flat tags, else `data.tags`.
@@ -154,12 +181,27 @@ struct GroupInfo: Codable, Hashable, Sendable {
     let count: Int
     let firstSeen: Date
     let lastSeen: Date
+    /// Unread occurrences in the group (v2.1). nil from a v2.0 server.
+    var unread: Int?
 
     enum CodingKeys: String, CodingKey {
-        case count
+        case count, unread
         case firstSeen = "first_seen"
         case lastSeen = "last_seen"
     }
+
+    init(count: Int, firstSeen: Date, lastSeen: Date, unread: Int? = nil) {
+        self.count = count
+        self.firstSeen = firstSeen
+        self.lastSeen = lastSeen
+        self.unread = unread
+    }
+}
+
+/// How the occurrences of a grouped row are found.
+enum GroupDrillDown: Hashable, Sendable {
+    case groupKey(String)
+    case fingerprint(String)
 }
 
 struct EventPage: Codable, Sendable {

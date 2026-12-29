@@ -139,7 +139,7 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(req()?.url?.path(), "/api/v1/events/evt_1/read")
 
         req = capture(#"{"updated":9,"unread_count":0}"#)
-        let all = try await client.readAll(.init(projectID: "prj_1", level: .error))
+        let all = try await client.readAll(.init(projectID: "prj_1", levels: [.error]))
         XCTAssertEqual(all.updated, 9)
         XCTAssertEqual(req()?.url?.path(), "/api/v1/events/read-all")
         let body = try bodyJSON(req())

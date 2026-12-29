@@ -25,6 +25,18 @@ export interface Project {
   cooldown_seconds: number
   created_at: string
   updated_at: string
+  /** Version of the uploaded logo, "" when none. */
+  logo_version: string
+}
+
+/** Server limits for PUT /api/v1/projects/{id}/logo. */
+export const LOGO_MAX_BYTES = 512 * 1024
+export const LOGO_MAX_PIXELS = 1024
+export const LOGO_TYPES = ['image/png', 'image/jpeg']
+
+/** URL of a project logo; the version makes it cacheable for good. */
+export function logoURL(projectId: string, version: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/logo?v=${encodeURIComponent(version)}`
 }
 
 export type ProjectPatch = Partial<Pick<Project, 'name' | 'icon' | 'notify' | 'min_level' | 'color' | 'tags' | 'push_sound' | 'interruption_level' | 'cooldown_seconds'>>
@@ -39,11 +51,13 @@ export interface EventAction {
   url: string
 }
 
-/** Present on grouped listings: this row stands for `count` occurrences of its fingerprint. */
+/** Present on every grouped row: this row stands for `count` occurrences of its group_key. */
 export interface GroupInfo {
   count: number
   first_seen: string
   last_seen: string
+  /** Unread occurrences in the group. */
+  unread: number
 }
 
 export type SuppressedReason = 'silence' | 'quiet_hours' | 'cooldown' | 'project_disabled' | 'below_min_level'
@@ -57,12 +71,16 @@ export interface Event {
   project_icon: string
   /** "" or #rrggbb */
   project_color?: string
+  /** Version of the project's logo, "" when none. */
+  project_logo_version?: string
   source: string
   type: string
   level: Level
   title: string
   body: string
   fingerprint: string
+  /** What grouped listings collapse on: group_key, else fingerprint, else source|type|title. */
+  group_key: string
   data: Record<string, unknown>
   occurred_at: string
   created_at: string
@@ -114,6 +132,7 @@ export interface EventQuery {
   level?: string
   source?: string
   fingerprint?: string
+  group_key?: string
   before?: string
   limit?: number
   silenced?: string
@@ -150,6 +169,8 @@ export interface ReadState {
 export interface ReadAllFilter {
   project_id?: string
   level?: string
+  /** Mark one group read; needs project_id. */
+  group_key?: string
   before?: string
 }
 
@@ -340,10 +361,11 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const raw = body instanceof Blob
   const res = await fetch(path, {
     method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers: raw ? { 'Content-Type': body.type || 'application/octet-stream' } : body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: raw ? body : body !== undefined ? JSON.stringify(body) : undefined,
   })
   if (res.status === 204) return undefined as T
   const text = await res.text()
@@ -388,6 +410,8 @@ export const api = {
   updateProject: (id: string, patch: ProjectPatch) =>
     request<Project>('PATCH', `/api/v1/projects/${id}`, patch),
   deleteProject: (id: string) => request<void>('DELETE', `/api/v1/projects/${id}`),
+  uploadLogo: (id: string, file: Blob) => request<Project>('PUT', `/api/v1/projects/${id}/logo`, file),
+  removeLogo: (id: string) => request<Project>('DELETE', `/api/v1/projects/${id}/logo`),
   rotateKey: (id: string) => request<ProjectCreated>('POST', `/api/v1/projects/${id}/rotate-key`),
 
   devices: () => request<{ devices: Device[] }>('GET', '/api/v1/devices'),

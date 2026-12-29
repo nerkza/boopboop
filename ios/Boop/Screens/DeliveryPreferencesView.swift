@@ -28,7 +28,7 @@ struct DeliveryPreferencesView: View {
                     }
                     Picker("Let through", selection: $draft.quietHours.bypassLevel) {
                         Text("Nothing").tag("")
-                        ForEach(Level.allCases) { l in Text("\(l.label) and above").tag(l.rawValue) }
+                        ForEach(Level.allCases) { l in Label("\(l.label) and above", systemImage: l.symbol).tag(l.rawValue) }
                     }
                 }
             } header: {
@@ -63,7 +63,7 @@ struct DeliveryPreferencesView: View {
             }
 
             if let error {
-                Section { Text(error).foregroundStyle(DS.Colors.outageStrong) }
+                Section { Text(error).foregroundStyle(DS.Colors.danger) }
             }
         }
         .scrollContentBackground(.hidden)
@@ -155,8 +155,8 @@ private struct LevelPushRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Circle().fill(palette.strong(level)).frame(width: 9, height: 9)
-                Text(level.label).font(DS.Text.setting)
+                LevelGlyph(level: level, size: 16)
+                Text(level.label).font(DS.Text.setting).foregroundStyle(palette.strong(level))
                 Spacer()
                 SoundPreviewButton(sound: config.sound)
             }

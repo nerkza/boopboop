@@ -5,6 +5,7 @@ struct EventDetailView: View {
     @Environment(AppSession.self) private var session
     @Environment(PreferencesStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.levelPalette) private var palette
     let route: EventRoute
     /// Called with a fresher copy after read state or mute changes.
     var onChange: ((Event) -> Void)?
@@ -79,13 +80,13 @@ struct EventDetailView: View {
                     if copied {
                         Notice(tone: .good, text: "Copied.").transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    if let reason = event.suppressionText {
-                        suppression(event, reason)
-                    }
                     if let actionError {
                         Notice(tone: .bad, text: actionError)
                     }
                     summary(event)
+                    if let reason = event.suppressionText {
+                        suppression(event, reason)
+                    }
                     tags(event)
                     actions(event)
                     sections(event)
@@ -142,15 +143,20 @@ struct EventDetailView: View {
 
     private func suppression(_ e: Event, _ reason: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: "bell.slash.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(DS.Colors.accentHover)
-                Text(reason)
-                    .font(DS.Text.meta)
-                    .foregroundStyle(DS.Colors.accentHover)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Not pushed").font(DS.Text.setting).foregroundStyle(DS.Colors.ink)
+                    Text(reason)
+                        .font(DS.Text.meta)
+                        .foregroundStyle(DS.Colors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .accessibilityElement(children: .combine)
             if e.silenced {
                 Button {
                     Task { await unsilence() }
@@ -165,9 +171,9 @@ struct EventDetailView: View {
                 .accessibilityIdentifier("event.unsilence")
             }
         }
-        .padding(12)
+        .padding(DS.Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DS.Colors.accentTint, in: RoundedRectangle(cornerRadius: DS.Radius.tooltip, style: .continuous))
+        .background(DS.Colors.accentTint, in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
     }
 
     @ViewBuilder
@@ -193,39 +199,66 @@ struct EventDetailView: View {
     }
 
     private func summary(_ e: Event) -> some View {
-        Card {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    ProjectIcon(icon: e.projectIcon, size: 14)
-                    Text(e.projectName).font(DS.Text.meta).foregroundStyle(DS.Colors.textSecondary)
-                    Text("·").foregroundStyle(DS.Colors.textFaint)
-                    LevelBadge(level: e.level)
-                    if !e.source.isEmpty {
-                        Text("·").foregroundStyle(DS.Colors.textFaint)
-                        Text(e.source).font(DS.Text.meta).foregroundStyle(DS.Colors.textMuted)
-                    }
+        VStack(alignment: .leading, spacing: DS.Space.s3) {
+            // Level header: glyph and label in the level's ink, on its soft tint.
+            HStack(spacing: DS.Space.s2) {
+                LevelGlyph(level: e.level, size: 18)
+                Text(e.level.label)
+                    .font(DS.Text.setting)
+                    .foregroundStyle(palette.strong(e.level))
+                Spacer(minLength: DS.Space.s2)
+                Text(Formatting.relative(e.createdAt))
+                    .font(DS.Text.small)
+                    .foregroundStyle(DS.Colors.textMuted)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(palette.fill(e.level), in: RoundedRectangle(cornerRadius: DS.Radius.control + 2, style: .continuous))
+            .accessibilityElement(children: .combine)
+
+            HStack(spacing: 8) {
+                ProjectLogo(event: e, size: 20)
+                Text(e.projectName).font(DS.Text.meta).foregroundStyle(DS.Colors.textSecondary)
+                if let source = e.metaSource {
+                    Text("·").foregroundStyle(DS.Colors.textFaint).accessibilityHidden(true)
+                    Text(source).font(DS.Text.meta).foregroundStyle(DS.Colors.textMuted)
                 }
-                Text(e.title)
-                    .font(DS.Text.metric)
-                    .foregroundStyle(DS.Colors.ink)
-                    .textSelection(.enabled)
-                if !e.body.isEmpty {
-                    Text(e.body)
-                        .font(DS.Text.statusLine)
-                        .foregroundStyle(DS.Colors.textSecondary)
-                        .textSelection(.enabled)
-                }
-                Rectangle().fill(DS.Colors.borderHairline).frame(height: 1).padding(.vertical, 6)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 12) {
-                    Fact(label: "Occurred", value: Formatting.full(e.occurredAt))
-                    Fact(label: "Received", value: Formatting.full(e.createdAt))
-                    if !e.type.isEmpty { Fact(label: "Type", value: e.type) }
-                    if !e.fingerprint.isEmpty { Fact(label: "Fingerprint", value: e.fingerprint, mono: true) }
-                    if let ext = e.externalID, !ext.isEmpty { Fact(label: "External id", value: ext, mono: true) }
-                    Fact(label: "Event id", value: e.id, mono: true)
+                if let surface = e.surface {
+                    Text("·").foregroundStyle(DS.Colors.textFaint).accessibilityHidden(true)
+                    SurfaceBadge(surface: surface).font(DS.Text.meta)
                 }
             }
+            .accessibilityElement(children: .combine)
+
+            Text(e.displayTitle)
+                .font(DS.Text.metric)
+                .foregroundStyle(DS.Colors.ink)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if !e.body.isEmpty {
+                Text(e.body)
+                    .font(DS.Text.statusLine)
+                    .foregroundStyle(DS.Colors.textSecondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Rectangle().fill(DS.Colors.borderHairline).frame(height: 1).padding(.vertical, DS.Space.s1)
+            LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)], alignment: .leading, spacing: 12) {
+                Fact(label: "Occurred", value: Formatting.full(e.occurredAt))
+                Fact(label: "Received", value: Formatting.full(e.createdAt))
+                if e.displayTitle != e.title { Fact(label: "Original title", value: e.title) }
+                if !e.type.isEmpty { Fact(label: "Type", value: e.type) }
+                if !e.fingerprint.isEmpty { Fact(label: "Fingerprint", value: e.fingerprint, mono: true) }
+                if !e.groupKey.isEmpty && e.groupKey != e.fingerprint { Fact(label: "Group key", value: e.groupKey, mono: true) }
+                if let ext = e.externalID, !ext.isEmpty { Fact(label: "External id", value: ext, mono: true) }
+                Fact(label: "Event id", value: e.id, mono: true)
+            }
         }
+        .padding(DS.Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.Colors.surface, in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous).stroke(DS.Colors.borderHairline, lineWidth: 1))
     }
 
     @ViewBuilder
@@ -361,6 +394,8 @@ struct EventDetailView: View {
             store.setUnread(r.unreadCount, ifGeneration: gen)
             onChange?(r.event)
             if !read { dismiss() }
+            // Level chips and project pills read the per-level and per-project counts.
+            await store.refreshUnread(client, expectedGeneration: gen)
         } catch {
             guard gen == store.generation else { return }
             // Older servers have no read state; stay quiet for those.
